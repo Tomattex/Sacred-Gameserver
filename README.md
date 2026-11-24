@@ -15,15 +15,18 @@ Early. What works:
 - TinCat transport, message packing (zlib and XOR-chained blocks) and checksums, byte-compatible with the original
 - Joining: version check, data-file verification, session password, host selection and host transfer, player list
 - Time sync, object ref and trigger allocation, chat (public, team, private, system), kicks
+- Objects: the last create and update of every object are kept and sent to players joining a running session
+- Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):
+  listing, player count, players joining and leaving, kicks and messages from the lobby
 - LAN game list announcements on every network adapter
 - `Gameserver.cfg` compatibility
 
 Not yet:
 
-- The server's own copy of the world. The original mirrors every object and sends players the objects of the
-  sectors they enter; until that exists, game messages are relayed to all players, and someone joining a running
-  session doesn't see the objects created before they arrived.
-- Registering at a lobby server (Open Net / Closed Net)
+- Sectors. The original sends each player only what happens in the sectors around them and the objects of a
+  sector when they enter it; this server sends everything to everyone, and all objects at once on joining.
+- Object ownership transfer when a player leaves (their monsters stop until someone else takes them over)
+- Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
 
 ## Building

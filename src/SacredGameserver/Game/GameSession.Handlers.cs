@@ -104,11 +104,17 @@ public sealed partial class GameSession
         {
             return;
         }
+        if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) || WorldCache.IsDestroy(message.Type))
+        {
+            var type = _world.Record(player.Slot, message.Type, body);
+            Broadcast(type, body, player.Slot, p => p.State == PlayerState.InGame);
+            return;
+        }
         if (VanillaHandled.Contains(message.Type))
         {
             player.LastActivity = Ticks;
             player.IdleWarned = false;
-            Relay(player, message);
+            Broadcast(message.Type, body, player.Slot, p => p.State == PlayerState.InGame);
             return;
         }
         Log.Debug($"{player}: unhandled {MessageType.Name(message.Type)} dropped");
@@ -117,6 +123,23 @@ public sealed partial class GameSession
     /// <summary>Re-sends a player's message to the other players with the player as origin.</summary>
     private void Relay(Player from, GameMessage message) =>
         Broadcast(message.Type, message.Body, from.Slot);
+
+    /// <summary>Sends a player who entered a running world every object the others created.</summary>
+    private void SendWorld(Player player)
+    {
+        var count = 0;
+        foreach (var (owner, type, body) in _world.Snapshot())
+        {
+            if (owner == player.Slot)
+            {
+                continue;
+            }
+            var origin = owner is >= 1 and <= 16 && _slots[owner] is not null ? owner : GameMessage.ServerOrigin;
+            Send(player, type, body, origin);
+            count++;
+        }
+        Log.Info($"Sent {count} object messages to {player}");
+    }
 
     private void OnChat(Player player, ushort type, ReadOnlySpan<byte> body)
     {
@@ -223,8 +246,8 @@ public sealed partial class GameSession
         }
         else
         {
-            // The original now walks every sector and sends the player the objects it holds (UpdateSector,
-            // 0x4CD040). Without a server-side world copy the player only sees what the others send from now on.
+            // The original walks every sector and sends the player the objects in it (UpdateSector, 0x4CD040).
+            SendWorld(player);
             Relay(player, message);
         }
         SendPlayerList();

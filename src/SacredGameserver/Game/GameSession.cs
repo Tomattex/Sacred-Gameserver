@@ -32,6 +32,7 @@ public sealed partial class GameSession
     private readonly Player?[] _slots = new Player?[17];
     private readonly Dictionary<uint, Player> _byConnection = [];
     private readonly ObjectRefs _refs = new();
+    private readonly WorldCache _world = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly ushort _versionCheck;
     private uint _lastTrigger;
@@ -328,6 +329,8 @@ public sealed partial class GameSession
         if (player.IsReady)
         {
             PlayerCount--;
+            // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
+            _world.Remove(player.Slot);
             var released = _refs.Release(player.Slot);
             if (released > 0)
             {

@@ -110,9 +110,11 @@ type falls into a handler that only logs the message.
    kicked). A host of a session without password may set one with `0x012`.
 6. Time sync: the server sends `0x043 {u32 0, u32 server time, u32 now, u32 last round trip}`; a client's `0x043`
    is answered with `0x044 {its two dwords, u32 server time}`; the round trip is measured from `0x044`.
-7. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
+7. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
+   the session flag 0x10000 (starting).
+8. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
    player gets 1000 object refs, the message is broadcast. A player entering a running session sends `0x017`; the
-   original then sends it every object of every sector (`UpdateSector` `0x4CD040`).
+   original then sends it the objects of every sector (`UpdateSector` `0x4CD040`).
 
 ### Player list `0x01B`
 
@@ -145,6 +147,25 @@ Object ids 1..16 are the heroes; the server hands out the rest (0x11..0x1FFFB) s
 - `0x153 {u32 count}`: the client asks for refs; answered with `0x153 {u32 refs[count]}`.
 - `0x155 {u32 refs[]}`: the client already uses these (a savegame's objects).
 - `0x154 {u32 lowest, u32 count}`: trigger ids; answered with `{u32 first, u32 count}`.
+
+### Objects
+
+Clients create and update the objects they own; the server keeps a copy of each (`0x4CE750`) and forwards the
+messages to the players that know the object.
+
+| Type | Message | Body |
+|---|---|---|
+| `0x16E` | create | u32 ref, u32 object type, object data |
+| `0x16F` | create with position | u32 ref, u32 object type, i32 x, i32 y, u32 layer, u32 sector, object data |
+| `0x16D` | create (variant) | as `0x16E` |
+| `0x16C` | update | as `0x16E` |
+| `0x169`, `0x16B` | update with position | as `0x16F` |
+| `0x11A`, `0x11B`, `0x14B` | further updates | u32 ref, u32 object type, ... |
+| `0x166`, `0x167` | destroy | u32 ref, ... |
+
+An update for an object the server doesn't know is turned into the matching create ("Changed the
+OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server serializes its own copy into
+`0x16E` / `0x16F` (`0x4CD040`): with a position when the object has one.
 
 ### Chat
 

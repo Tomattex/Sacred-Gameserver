@@ -1,0 +1,49 @@
+using SacredGameserver.Game;
+
+namespace SacredGameserver.Tests;
+
+public class WorldCacheTests
+{
+    private static byte[] Body(int reference, int type, byte extra = 0)
+    {
+        var body = new byte[12];
+        BitConverter.GetBytes(reference).CopyTo(body, 0);
+        BitConverter.GetBytes(type).CopyTo(body, 4);
+        body[8] = extra;
+        return body;
+    }
+
+    [Fact]
+    public void SnapshotHasCreateThenLatestUpdate()
+    {
+        var world = new WorldCache();
+        world.Record(1, WorldCache.CreatePos, Body(100, 7));
+        world.Record(1, WorldCache.UpdatePos, Body(100, 7, 1));
+        world.Record(2, WorldCache.UpdatePos, Body(100, 7, 2));
+
+        var snapshot = world.Snapshot().ToList();
+        Assert.Equal(2, snapshot.Count);
+        Assert.Equal(WorldCache.CreatePos, snapshot[0].Type);
+        Assert.Equal(WorldCache.UpdatePos, snapshot[1].Type);
+        Assert.Equal(2, snapshot[1].Body[8]);
+        Assert.Equal(2, snapshot[1].Owner);
+    }
+
+    [Fact]
+    public void UpdateOfAnUnknownObjectBecomesACreate()
+    {
+        var world = new WorldCache();
+        Assert.Equal(WorldCache.Create, world.Record(1, WorldCache.Update, Body(5000, 3)));
+        Assert.Equal(WorldCache.CreatePos, world.Record(1, WorldCache.UpdatePos, Body(5001, 3)));
+        Assert.Equal(2, world.Count);
+    }
+
+    [Fact]
+    public void DestroyRemovesTheObject()
+    {
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, Body(42, 1));
+        world.Record(1, WorldCache.Destroy, Body(42, 1));
+        Assert.Empty(world.Snapshot());
+    }
+}
