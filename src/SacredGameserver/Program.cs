@@ -98,6 +98,7 @@ internal static partial class Program
               --log-file=<path>          '' to log to the console only
               --log-level=<trace|debug|info|warning|error>
               --trace-messages           log every game message
+              --capture=<file.jsonl>     record every game message in full
 
             Console commands: status, kick <slot>, say <text>, quit
 

@@ -73,8 +73,11 @@ public sealed class ServerOptions
     public string? LogFile { get; set; } = "gameserver.log";
     public LogLevel LogLevel { get; set; } = LogLevel.Info;
 
-    /// <summary>Log every game message (type, sender, size) at debug level.</summary>
+    /// <summary>Log every game message (type, sender, size).</summary>
     public bool TraceMessages { get; set; }
+
+    /// <summary>Record every game message, in full, as JSON lines to this file.</summary>
+    public string? CapturePath { get; set; }
 
     public ServerFlags Flags
     {

@@ -47,6 +47,9 @@ public sealed partial class GameSession
         Password = options.Password;
     }
 
+    /// <summary>Records every game message in and out (--capture).</summary>
+    public Tools.MessageRecorder? Recorder { get; set; }
+
     /// <summary>Raised on the game task when players join, leave or the session settings change.</summary>
     public event Action? Changed;
 
@@ -124,6 +127,7 @@ public sealed partial class GameSession
             case ConnectionClosed closed:
                 if (_byConnection.TryGetValue(closed.ConnectionId, out var leaving))
                 {
+                    Recorder?.Record(leaving.Slot, "close", new { reason = closed.Reason });
                     RemovePlayer(leaving, closed.Reason, notifyConnection: false);
                 }
                 break;
@@ -194,9 +198,10 @@ public sealed partial class GameSession
 
     private void OnMessage(Player player, GameMessage message)
     {
+        Recorder?.Message(player.Slot, "in", message);
         if (_options.TraceMessages)
         {
-            Log.Debug($"<- {player} {MessageType.Name(message.Type)} {message.Length - GameMessage.HeaderSize}b seq {message.Sequence}");
+            Log.Info($"<- {player} {MessageType.Name(message.Type)} {message.Length - GameMessage.HeaderSize}b seq {message.Sequence}");
         }
 
         if (message.Type == MessageType.FirstContact)
@@ -229,10 +234,11 @@ public sealed partial class GameSession
     /// <summary>Queues a message for a player; it goes out with the next flush.</summary>
     private void Send(Player player, byte[] message)
     {
+        Recorder?.Message(player.Slot, "out", new GameMessage(message));
         if (_options.TraceMessages)
         {
             var m = new GameMessage(message);
-            Log.Debug($"-> {player} {MessageType.Name(m.Type)} {m.Length - GameMessage.HeaderSize}b");
+            Log.Info($"-> {player} {MessageType.Name(m.Type)} {m.Length - GameMessage.HeaderSize}b");
         }
         if (player.OutboxBytes + message.Length > MaxBlockBytes)
         {
@@ -289,7 +295,6 @@ public sealed partial class GameSession
 
     private void CheckTimeouts()
     {
-        BroadcastCalendarIfDue();
         var now = Ticks;
         foreach (var p in Players.ToList())
         {

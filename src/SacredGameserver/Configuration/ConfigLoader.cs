@@ -192,6 +192,9 @@ public static class ConfigLoader
             case "trace-messages":
                 o.TraceMessages = Bool(key, value);
                 break;
+            case "capture":
+                o.CapturePath = value.Length == 0 ? null : value;
+                break;
             default:
                 throw new ConfigException($"unknown option '{key}'");
         }

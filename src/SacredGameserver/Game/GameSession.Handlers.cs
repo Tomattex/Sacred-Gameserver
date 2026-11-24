@@ -334,23 +334,11 @@ public sealed partial class GameSession
         Send(player, MessageType.TimeSync, body);
     }
 
-    private static readonly TimeSpan CalendarInterval = TimeSpan.FromSeconds(60);
-    private long _lastCalendar;
-
+    /// <summary>
+    /// The calendar goes to a player once, on joining, which is when the original was seen sending it. A periodic
+    /// one arriving while the world loads is the suspect of a client crash, so there is none.
+    /// </summary>
     private void SendCalendar(Player player) => Send(player, MessageType.Calendar, _calendar.ToMessageBody(), origin: 0);
-
-    private void BroadcastCalendarIfDue()
-    {
-        if (Ticks - _lastCalendar < CalendarInterval.TotalMilliseconds)
-        {
-            return;
-        }
-        _lastCalendar = Ticks;
-        foreach (var p in Players.Where(p => p.IsReady))
-        {
-            SendCalendar(p);
-        }
-    }
 
     /// <summary>0x043 from a client: answered with 0x044 {its two dwords, server time}.</summary>
     private void OnTimeSync(Player player, ReadOnlySpan<byte> body)

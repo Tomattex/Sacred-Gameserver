@@ -1,6 +1,4 @@
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Threading.Channels;
 using SacredGameserver.Configuration;
 using SacredGameserver.Game;
@@ -10,6 +8,7 @@ using SacredGameserver.Network;
 using SacredGameserver.Protocol;
 using SacredGameserver.Protocol.Lan;
 using SacredGameserver.Protocol.Lobby;
+using SacredGameserver.Tools;
 
 namespace SacredGameserver;
 
@@ -28,15 +27,20 @@ public sealed class ServerHost
     public async Task RunAsync(CancellationToken token)
     {
         var checksums = DataChecksums.Create(_options);
-        var publicAddress = _options.PublicAddress ?? DetectAddress();
+        var publicAddress = _options.PublicAddress ?? LanAnnouncer.DetectAddress();
 
         await using var net = new TinCatServer(new IPEndPoint(_options.BindAddress, _options.TcpPort), 16, _events.Writer);
-        var session = new GameSession(_options, net, checksums) { PublicAddress = publicAddress };
+        await using var recorder = _options.CapturePath is { } capture ? new MessageRecorder(capture) : null;
+        var session = new GameSession(_options, net, checksums) { PublicAddress = publicAddress, Recorder = recorder };
+        if (recorder is not null)
+        {
+            Log.Info($"Recording every game message to {_options.CapturePath}");
+        }
 
         LanAnnouncer? lan = null;
         if (_options.LanPort > 0)
         {
-            lan = new LanAnnouncer(_options.LanPort, _options.PublicAddress, address => new LanAnnouncement(
+            lan = new LanAnnouncer(_options.LanPort, publicAddress, address => new LanAnnouncement(
                 ProtocolVersion.Check(),
                 (ushort)_options.TcpPort,
                 address,
@@ -157,22 +161,4 @@ public sealed class ServerHost
         }
     }
 
-    private static IPAddress DetectAddress()
-    {
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-            {
-                continue;
-            }
-            foreach (var ua in nic.GetIPProperties().UnicastAddresses)
-            {
-                if (ua.Address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    return ua.Address;
-                }
-            }
-        }
-        return IPAddress.Loopback;
-    }
 }
