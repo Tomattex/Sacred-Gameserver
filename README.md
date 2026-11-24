@@ -30,7 +30,10 @@ Not yet:
 - Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
 
-None of this has been played with real clients yet: the protocol tests run against a scripted client.
+Not played with real game clients yet. The joining sequence and a scripted two-player session (chat, refs,
+triggers, starting, entering the world, leaving) are compared message by message against the original
+`gameserver.exe` (`VanillaTests`, see [docs/protocol.md](docs/protocol.md)); the rest of the tests use a scripted
+client.
 
 ## Building
 
