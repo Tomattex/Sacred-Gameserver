@@ -15,7 +15,8 @@ Early. What works:
 - TinCat transport, message packing (zlib and XOR-chained blocks) and checksums, byte-compatible with the original
 - Joining: version check, data-file verification, session password, host selection and host transfer, player list
 - Time sync, object ref and trigger allocation, chat (public, team, private, system), kicks
-- Objects: the last create and update of every object are kept and sent to players joining a running session
+- Objects: the last create and update of every object are kept and sent to players joining a running session;
+  a leaving player's objects go to the host
 - Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):
   listing, player count, players joining and leaving, kicks and messages from the lobby
 - LAN game list announcements on every network adapter
@@ -25,9 +26,11 @@ Not yet:
 
 - Sectors. The original sends each player only what happens in the sectors around them and the objects of a
   sector when they enter it; this server sends everything to everyone, and all objects at once on joining.
-- Object ownership transfer when a player leaves (their monsters stop until someone else takes them over)
+- Native handling of most of the 183 message types the original processes; they are relayed for now
 - Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
+
+None of this has been played with real clients yet: the protocol tests run against a scripted client.
 
 ## Building
 
@@ -55,6 +58,21 @@ With `--data-check=files --game-dir=<Sacred folder>` the reference is the server
 the first player to join sets it, so the server doesn't need the game installed.
 
 The console accepts `status`, `kick <slot>`, `say <text>` and `quit`. SIGTERM and Ctrl+C shut down cleanly.
+
+To register at a lobby: `--internet --lobby-host=<host> --lobby-port=7066` (or `NETWORK_INTERNET : 1` and
+`NETWORK_LOBBY` in `Gameserver.cfg`). The session is listed in the lobby's Open Net channel.
+
+## Recording the original
+
+`sacred-gameserver proxy` sits in front of another gameserver and writes every game message both ways, decoded,
+to a JSON-lines file. Run the original `gameserver.exe` with `NETWORK_PORT_TCP : 2016`, then:
+
+```sh
+sacred-gameserver proxy --upstream=127.0.0.1:2016 --listen=2006 --capture=session.jsonl
+```
+
+The session appears in the LAN list a second time as `[capture] <name>`; players who join that one are recorded.
+Recordings of real sessions are how the remaining message types get implemented.
 
 ## Layout
 

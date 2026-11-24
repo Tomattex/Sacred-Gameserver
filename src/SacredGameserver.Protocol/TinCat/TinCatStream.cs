@@ -42,11 +42,15 @@ public sealed class TinCatStream(Stream stream, int maxBodySize = 4 * 1024 * 102
         return new TinCatFrame(header, body);
     }
 
-    public async ValueTask WriteAsync(uint source, uint destination, TinCatMessageType type, ReadOnlyMemory<byte> body,
-        CancellationToken cancellationToken)
+    public ValueTask WriteAsync(uint source, uint destination, TinCatMessageType type, ReadOnlyMemory<byte> body,
+        CancellationToken cancellationToken) =>
+        WriteAsync(new TinCatHeader(source, destination, type, 0, body.Length, TinCatCrc.Compute(body.Span)), body, cancellationToken);
+
+    /// <summary>Writes a frame with the header as given (a proxy forwarding it unchanged).</summary>
+    public async ValueTask WriteAsync(TinCatHeader header, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         var frame = new byte[TinCatHeader.Size + body.Length];
-        new TinCatHeader(source, destination, type, 0, body.Length, TinCatCrc.Compute(body.Span)).Write(frame);
+        header.Write(frame);
         body.Span.CopyTo(frame.AsSpan(TinCatHeader.Size));
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try

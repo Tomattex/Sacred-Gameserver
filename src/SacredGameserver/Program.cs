@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using SacredGameserver;
 using SacredGameserver.Configuration;
 using SacredGameserver.Logging;
+using SacredGameserver.Tools;
 
 return await Program.MainAsync(args);
 
@@ -18,6 +19,15 @@ internal static partial class Program
         {
             PrintHelp();
             return 0;
+        }
+        if (args.Length > 0 && args[0] == "proxy")
+        {
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                RequestShutdown();
+            };
+            return await CaptureProxy.RunAsync(args[1..], Shutdown.Token);
         }
 
         ServerOptions options;
@@ -90,6 +100,9 @@ internal static partial class Program
               --trace-messages           log every game message
 
             Console commands: status, kick <slot>, say <text>, quit
+
+            sacred-gameserver proxy --upstream=<ip:port> [--listen=2006] [--capture=<file.jsonl>] [--lan-port=2005]
+              records the traffic between players and another gameserver (the original) as JSON lines
             """);
     }
 }
