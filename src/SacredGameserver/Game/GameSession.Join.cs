@@ -94,6 +94,8 @@ public sealed partial class GameSession
         {
             SendPlayerList();
         }
+        // The others learn of the new player from an empty 0x151 in its name (recorded from the original).
+        Broadcast(MessageType.PlayerJoined, [], player.Slot);
         StartTimeSync(player);
         if (player.IsHost)
         {
@@ -203,7 +205,8 @@ public sealed partial class GameSession
                 BinaryPrimitives.ReadUInt32BigEndian(p.EndPoint.Address.MapToIPv4().GetAddressBytes()));
             r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
             r[0x05] = p.Unknown6;
-            r[0x06] = (byte)(p.State == PlayerState.InGame ? 1 : 0);
+            // +0x06 is a flag of the original's player record (+0x7A and not +0x7D) not identified yet; it does
+            // not change when a player enters the world.
             r[0x07] = (byte)(p.IsHost ? 1 : 0);
             BinaryPrimitives.WriteUInt32LittleEndian(r[0x0C..], p.DataFlow);
             BinaryPrimitives.WriteInt32LittleEndian(r[0x12..], p.LobbyId);

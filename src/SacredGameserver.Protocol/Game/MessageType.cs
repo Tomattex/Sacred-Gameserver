@@ -72,7 +72,11 @@ public static class MessageType
     /// <summary>Internal: a connection was closed.</summary>
     public const ushort InternalConnectionLost = 0x109;
 
+    /// <summary>Server to client, {u32 reason} in the leaving player's name: 8 kicked, 9 connection lost.</summary>
     public const ushort PlayerLeft = 0x150;
+
+    /// <summary>Server to client, empty, origin the new player: a player joined.</summary>
+    public const ushort PlayerJoined = 0x151;
 
     /// <summary>Client: {u32 count} asks for object refs; server: {u32 refs[]} hands them out.</summary>
     public const ushort RequestRefs = 0x153;
@@ -106,6 +110,7 @@ public static class MessageType
         TimeSync => "TIMESYNC",
         TimeSyncReply => "TIMESYNC_REPLY",
         PlayerLeft => "PLAYER_LEFT",
+        PlayerJoined => "PLAYER_JOINED",
         RequestRefs => "REQUEST_REFS",
         RequestTriggers => "REQUEST_TRIGGERS",
         ClaimRefs => "CLAIM_REFS",

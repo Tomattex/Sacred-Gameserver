@@ -315,8 +315,16 @@ public sealed partial class GameSession
         }
     }
 
+    /// <summary>Reason codes in <see cref="MessageType.PlayerLeft"/> (as the original passes them to 0x4D6AC0).</summary>
+    private enum LeaveReason
+    {
+        Kicked = 8,
+        Disconnected = 9,
+    }
+
     private void RemovePlayer(Player player, string reason, bool notifyConnection)
     {
+        var leaveReason = notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected;
         if (_slots[player.Slot] != player)
         {
             return;
@@ -334,11 +342,11 @@ public sealed partial class GameSession
             PlayerCount--;
             // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
             _world.Remove(player.Slot);
-            Broadcast(MessageType.PlayerLeft, BitConverter.GetBytes(player.Slot), player.Slot);
             if (player.IsHost)
             {
                 ChooseNewHost();
             }
+            Broadcast(MessageType.PlayerLeft, BitConverter.GetBytes((int)leaveReason), player.Slot);
             TransferObjects(player);
             var released = _refs.Release(player.Slot);
             if (released > 0)

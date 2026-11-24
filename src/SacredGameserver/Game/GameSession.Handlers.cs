@@ -107,22 +107,29 @@ public sealed partial class GameSession
         if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) || WorldCache.IsDestroy(message.Type))
         {
             var type = _world.Record(player.Slot, message.Type, body);
-            Broadcast(type, body, player.Slot, p => p.State == PlayerState.InGame);
+            Broadcast(type, body, OriginOf(player, message), p => p.State == PlayerState.InGame && p != player);
             return;
         }
         if (VanillaHandled.Contains(message.Type))
         {
             player.LastActivity = Ticks;
             player.IdleWarned = false;
-            Broadcast(message.Type, body, player.Slot, p => p.State == PlayerState.InGame);
+            Broadcast(message.Type, body, OriginOf(player, message), p => p.State == PlayerState.InGame && p != player);
             return;
         }
         Log.Debug($"{player}: unhandled {MessageType.Name(message.Type)} dropped");
     }
 
-    /// <summary>Re-sends a player's message to the other players with the player as origin.</summary>
+    /// <summary>
+    /// The origin a relayed message keeps: the original passes the client's origin field on (a host speaks for
+    /// the creatures it simulates); a message without one is the sender's.
+    /// </summary>
+    private static int OriginOf(Player sender, GameMessage message) =>
+        message.Origin is >= 1 and <= GameMessage.ServerOrigin ? message.Origin : sender.Slot;
+
+    /// <summary>Re-sends a player's message to the other players.</summary>
     private void Relay(Player from, GameMessage message) =>
-        Broadcast(message.Type, message.Body, from.Slot);
+        Broadcast(message.Type, message.Body, OriginOf(from, message), p => p != from);
 
     /// <summary>
     /// The objects a leaving player simulated go to the host, so they keep moving (TransferObjects 0x4CDE70);
@@ -178,6 +185,8 @@ public sealed partial class GameSession
         player.LastActivity = Ticks;
         player.IdleWarned = false;
         Log.Info($"#{player.Slot} {player.Name}: {text}");
+        // The original takes the speaker from the message's origin field; using the connection's slot instead
+        // keeps players from speaking in someone else's name.
         var chat = ChatBody(0, text);
         var bit = 1u << (player.Slot - 1);
         Broadcast(type, chat, player.Slot, p => (p.ChatIgnoreMask & bit) == 0);
@@ -236,12 +245,12 @@ public sealed partial class GameSession
         player.State = PlayerState.Approved;
         if (message.Type == StartedGameHost)
         {
+            // Only the host's start goes to the others (recorded from the original).
             Starting = true;
             Log.Info($"{player} started the game ({_options.Mode}, {_options.Level})");
+            Relay(player, message);
             Changed?.Invoke();
         }
-        Relay(player, message);
-        SendPlayerList();
     }
 
     /// <summary>The host started the game but is not in the world yet (session flag 0x10000).</summary>
@@ -268,16 +277,21 @@ public sealed partial class GameSession
                     GrantRefs(p, JoinerRefs);
                 }
             }
-            Broadcast(message.Type, message.Body, GameMessage.ServerOrigin, p => p != player);
+            // Everyone, the host included, gets an empty 0x018 in the host's name.
+            var announce = GameMessage.Create(EnteredWorldHost, [], player.Slot);
+            foreach (var p in Players.Where(p => p.IsReady))
+            {
+                Send(p, (byte[])announce.Clone());
+            }
             Changed?.Invoke();
         }
         else
         {
-            // The original walks every sector and sends the player the objects in it (UpdateSector, 0x4CD040).
+            // The original walks every sector and sends the player the objects in it (UpdateSector, 0x4CD040),
+            // then echoes the 0x017 to the player alone.
             SendWorld(player);
-            Relay(player, message);
+            Send(player, EnteredWorld, [], player.Slot);
         }
-        SendPlayerList();
     }
 
     public int WorldSectors { get; private set; }

@@ -142,10 +142,10 @@ internal sealed class FakeClient : IAsyncDisposable
         _stream = new TinCatStream(tcp.GetStream());
     }
 
-    public static async Task<FakeClient> ConnectAsync(int port)
+    public static async Task<FakeClient> ConnectAsync(int port, IPAddress? address = null)
     {
         var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        await tcp.ConnectAsync(address ?? IPAddress.Loopback, port);
         var client = new FakeClient(tcp);
         using var cts = new CancellationTokenSource(Timeout);
         await client._stream.WriteAsync(0, TinCatHeader.LogOnDestination, TinCatMessageType.LogMeOn,

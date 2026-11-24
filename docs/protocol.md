@@ -123,11 +123,20 @@ type falls into a handler that only logs the message.
 
 Recorded from the original for a first player (no password): `0x011`, `0x01B`, `0x043`, `0x153` (3000 refs), and
 at some point `0x00B`.
-7. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
-   the session flag 0x10000 (starting).
-8. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
-   player gets 1000 object refs, the message is broadcast. A player entering a running session sends `0x017`; the
-   original then sends it the objects of every sector (`UpdateSector` `0x4CD040`).
+8. When a player is accepted, every other player gets an empty `0x151` in the new player's name.
+9. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
+   the session flag 0x10000 (starting) and is passed on to the others; a player's is not.
+10. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
+    player gets 1000 object refs, and everyone, the host included, gets an empty `0x018` in the host's name. A
+    player entering a running session sends `0x017`; the original sends it the objects of every sector
+    (`UpdateSector` `0x4CD040`) and then the `0x017` back.
+11. A player leaving: the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving player's name
+    (9 connection lost, 8 kicked).
+
+The chat, ref, trigger, start and enter steps above, with two players, are compared message by message against a
+running original in `VanillaTests.ScenarioTranscriptsMatch`.
+
+The original does not check message sizes: a `0x016` from a client whose origin field is 0 crashed it.
 
 ### Player list `0x01B`
 
@@ -183,7 +192,8 @@ OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server se
 ### Chat
 
 - `0x005` public, `0x004` team: `{u32 0, wchar text[]}`, 0x104 bytes; the speaker is the message's origin, origin
-  0 is a system message.
+  0 is a system message. The original takes the speaker from the origin field the client sets (a client puts its
+  own slot there); this server uses the connection's slot, so nobody can speak in another player's name.
 - `0x003` private: `{u32 target, wchar text[]}`; the target is a slot, `0x11` the server, or above 16 a lobby id.
 
 ### Other messages
@@ -194,7 +204,8 @@ OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server se
   times faster than real time. Sent unprompted from time to time.
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
-- `0x150 {u32 slot}`: a player left.
+- `0x150 {u32 reason}`: a player left (origin: that player).
+- `0x151`, empty: a player joined (origin: that player).
 - `0x156` / `0x157 {u32 slot, u32 reason}`: the host kicks a player quietly / with a message.
 
 ### Broadcast modes

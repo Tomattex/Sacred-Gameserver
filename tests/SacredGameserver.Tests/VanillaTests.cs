@@ -16,19 +16,46 @@ public class VanillaTests(ITestOutputHelper output)
 
     public static bool Disabled => Target is null || Folder is null;
 
-    [SkippableFact]
-    public async Task OriginalAnswersOurFirstContact()
+    private static byte[] FirstContactFor(string name)
     {
-        Skip.If(Disabled, "SACREDGS_VANILLA / SACREDGS_VANILLA_DIR not set");
-        var endPoint = IPEndPoint.Parse(Target!);
-
-        var body = FakeClient.FirstContactBody("Differential");
+        var body = FakeClient.FirstContactBody(name);
         foreach (var file in FirstContact.DataFiles)
         {
             var path = file.Path is null ? null : Path.Combine(Folder!, file.Path.Replace('\\', Path.DirectorySeparatorChar));
             var content = path is not null && File.Exists(path) ? File.ReadAllBytes(path) : null;
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(file.Offset), FirstContact.ChecksumOf(file, content) ?? 0);
         }
+        return body;
+    }
+
+    /// <summary>
+    /// Plays <see cref="Scenario"/> against the original and against this server and requires the same transcript,
+    /// leaving out the messages whose content depends on time or addresses.
+    /// </summary>
+    [SkippableFact]
+    public async Task ScenarioTranscriptsMatch()
+    {
+        Skip.If(Disabled, "SACREDGS_VANILLA / SACREDGS_VANILLA_DIR not set");
+        var original = await Scenario.RunAsync(IPEndPoint.Parse(Target!), FirstContactFor);
+        await using var ours = await TestServer.StartAsync(new Configuration.ServerOptions());
+        var mine = await Scenario.RunAsync(new IPEndPoint(IPAddress.Loopback, ours.Port), FirstContactFor);
+        output.WriteLine("---- original");
+        original.ForEach(output.WriteLine);
+        output.WriteLine("---- this server");
+        mine.ForEach(output.WriteLine);
+
+        static List<string> Comparable(List<string> lines) => lines
+            .Where(l => !l.Contains("PLAYER_LIST") && !l.Contains("CALENDAR") && !l.Contains("TIMESYNC"))
+            .ToList();
+        Assert.Equal(Comparable(original), Comparable(mine));
+    }
+
+    [SkippableFact]
+    public async Task OriginalAnswersOurFirstContact()
+    {
+        Skip.If(Disabled, "SACREDGS_VANILLA / SACREDGS_VANILLA_DIR not set");
+        var endPoint = IPEndPoint.Parse(Target!);
+        var body = FirstContactFor("Differential");
 
         await using var client = await FakeClient.ConnectAsync(endPoint.Port);
         await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));
