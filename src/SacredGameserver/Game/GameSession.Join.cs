@@ -10,7 +10,8 @@ public sealed partial class GameSession
     // Welcome flags (0x4EB8E9..0x4EBDA3): 0x01 host, 0x02 session starting, 0x04 the session is running
     // (the host is in the world), 0x08 the lobby verified the player.
     private const byte WelcomeHost = 0x01;
-    private const byte WelcomeSavegame = 0x04;
+    private const byte WelcomeStarting = 0x02;
+    private const byte WelcomeRunning = 0x04;
 
     // Player list record (0x4D3030): 17 records of 834 bytes, record 0 describes the session.
     private const int ListRecordSize = 834;
@@ -74,7 +75,11 @@ public sealed partial class GameSession
         }
         if (Running)
         {
-            flags |= WelcomeSavegame;
+            flags |= WelcomeRunning;
+        }
+        else if (Starting)
+        {
+            flags |= WelcomeStarting;
         }
         Span<byte> welcome = stackalloc byte[6];
         welcome[0] = flags;

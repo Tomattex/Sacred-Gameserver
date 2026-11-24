@@ -9,8 +9,8 @@ namespace SacredGameserver.Game;
 public sealed partial class GameSession
 {
     // Game messages handled natively; see Dispatch for the rest.
-    private const ushort LeftWorld = 0x015;
-    private const ushort LeftWorldHost = 0x016;
+    private const ushort StartedGame = 0x015;
+    private const ushort StartedGameHost = 0x016;
     private const ushort EnteredWorld = 0x017;
     private const ushort EnteredWorldHost = 0x018;
 
@@ -43,8 +43,16 @@ public sealed partial class GameSession
         0x1C8, 0x1C9, 0x1CB, 0x1CC, 0x1CD, 0x1CE, 0x1CF, 0x1D0, 0x1D1, 0x1D2, 0x1D3, 0x1D4, 0x1D5,
     ];
 
-    /// <summary>Types the original drops on purpose (its handler only logs): 0x00B, 0x046, 0x048, 0x108, ...</summary>
-    private static readonly HashSet<ushort> VanillaIgnored = [0x00B, 0x046, 0x048, 0x108, 0x19A, 0x1A7, 0x1A8];
+    /// <summary>
+    /// Types the original drops on purpose (0x00B, 0x046, ...), and types its own threads queue for the main loop
+    /// (lobby events 0x024..0x03E, connection events 0x101..0x10B): a client sending one of those gets nowhere.
+    /// </summary>
+    private static readonly HashSet<ushort> VanillaIgnored =
+    [
+        0x00B, 0x046, 0x048, 0x108, 0x19A, 0x1A7, 0x1A8,
+        0x024, 0x025, 0x031, 0x034, 0x037, 0x038, 0x039, 0x03A, 0x03B, 0x03C, 0x03D, 0x03E,
+        0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x109, 0x10A, 0x10B,
+    ];
 
     private void Dispatch(Player player, GameMessage message)
     {
@@ -65,11 +73,9 @@ public sealed partial class GameSession
             case EnteredWorldHost:
                 OnEnteredWorld(player, message);
                 return;
-            case LeftWorld:
-            case LeftWorldHost:
-                player.State = PlayerState.Approved;
-                Relay(player, message);
-                SendPlayerList();
+            case StartedGame:
+            case StartedGameHost:
+                OnStartedGame(player, message);
                 return;
             case MessageType.TimeSync when body.Length >= 8:
                 OnTimeSync(player, body);
@@ -172,6 +178,26 @@ public sealed partial class GameSession
     }
 
     /// <summary>
+    /// 0x015 a player, 0x016 the host started the game and is loading the world (0x4C9ABD). The host's start
+    /// makes the session "starting" (flag 0x10000) until it is in the world.
+    /// </summary>
+    private void OnStartedGame(Player player, GameMessage message)
+    {
+        player.State = PlayerState.Approved;
+        if (message.Type == StartedGameHost)
+        {
+            Starting = true;
+            Log.Info($"{player} started the game ({_options.Mode}, {_options.Level})");
+            Changed?.Invoke();
+        }
+        Relay(player, message);
+        SendPlayerList();
+    }
+
+    /// <summary>The host started the game but is not in the world yet (session flag 0x10000).</summary>
+    public bool Starting { get; private set; }
+
+    /// <summary>
     /// 0x017 a player, 0x018 the host entered the world (0x4C9F72). The host's message carries the number of
     /// sectors; from then on the session is running and every other player gets refs to create objects.
     /// </summary>
@@ -183,6 +209,7 @@ public sealed partial class GameSession
         {
             WorldSectors = BinaryPrimitives.ReadInt32LittleEndian(message.Body);
             Running = true;
+            Starting = false;
             Log.Info($"Host: the world has {WorldSectors} sectors; {player} is in the game, joiners may follow");
             foreach (var p in Players)
             {
@@ -220,6 +247,10 @@ public sealed partial class GameSession
             if (Running)
             {
                 flags |= ServerFlags.Running;
+            }
+            if (Starting)
+            {
+                flags |= ServerFlags.Starting;
             }
             return flags;
         }
