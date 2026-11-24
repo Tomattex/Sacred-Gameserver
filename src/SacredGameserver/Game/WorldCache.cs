@@ -61,6 +61,21 @@ public sealed class WorldCache
 
     public void Remove(int reference) => _objects.Remove(reference);
 
+    /// <summary>Gives every object of <paramref name="from"/> (except its hero) to <paramref name="to"/>.</summary>
+    public List<int> TransferOwnership(int from, int to)
+    {
+        var moved = new List<int>();
+        foreach (var (reference, entry) in _objects)
+        {
+            if (entry.Owner == from && reference > 16)
+            {
+                entry.Owner = to;
+                moved.Add(reference);
+            }
+        }
+        return moved;
+    }
+
     /// <summary>The messages that recreate every object: its create, then its latest update.</summary>
     public IEnumerable<(int Owner, ushort Type, byte[] Body)> Snapshot()
     {

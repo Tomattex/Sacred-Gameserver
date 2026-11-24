@@ -331,15 +331,16 @@ public sealed partial class GameSession
             PlayerCount--;
             // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
             _world.Remove(player.Slot);
-            var released = _refs.Release(player.Slot);
-            if (released > 0)
-            {
-                Log.Debug($"Released {released} object refs of #{player.Slot}");
-            }
             Broadcast(MessageType.PlayerLeft, BitConverter.GetBytes(player.Slot), player.Slot);
             if (player.IsHost)
             {
                 ChooseNewHost();
+            }
+            TransferObjects(player);
+            var released = _refs.Release(player.Slot);
+            if (released > 0)
+            {
+                Log.Debug($"Released {released} unused object refs of #{player.Slot}");
             }
             SendPlayerList();
             PlayerLeft?.Invoke(player);

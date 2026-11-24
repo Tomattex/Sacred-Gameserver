@@ -124,6 +124,33 @@ public sealed partial class GameSession
     private void Relay(Player from, GameMessage message) =>
         Broadcast(message.Type, message.Body, from.Slot);
 
+    /// <summary>
+    /// The objects a leaving player simulated go to the host, so they keep moving (TransferObjects 0x4CDE70);
+    /// every player learns the new owner from 0x171 {u32 ref, u32 owner} (setObjectOwner 0x4D6950).
+    /// </summary>
+    private void TransferObjects(Player leaving)
+    {
+        var heir = Players.FirstOrDefault(p => p.IsHost && p.State == PlayerState.InGame)
+            ?? Players.FirstOrDefault(p => p.State == PlayerState.InGame);
+        if (heir is null)
+        {
+            return;
+        }
+        var moved = _world.TransferOwnership(leaving.Slot, heir.Slot);
+        _refs.Claim(heir.Slot, moved);
+        Span<byte> body = stackalloc byte[8];
+        foreach (var reference in moved)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+            BinaryPrimitives.WriteInt32LittleEndian(body[4..], heir.Slot);
+            Broadcast(MessageType.ObjectOwner, body, GameMessage.ServerOrigin, p => p.State == PlayerState.InGame);
+        }
+        if (moved.Count > 0)
+        {
+            Log.Info($"Transferred {moved.Count} objects from #{leaving.Slot} to {heir}");
+        }
+    }
+
     /// <summary>Sends a player who entered a running world every object the others created.</summary>
     private void SendWorld(Player player)
     {

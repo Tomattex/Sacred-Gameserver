@@ -79,6 +79,9 @@ public static class MessageType
 
     /// <summary>Client: {u32 refs[]} it uses already (a savegame's objects).</summary>
     public const ushort ClaimRefs = 0x155;
+
+    /// <summary>Server to client: {u32 ref, u32 owner slot}, the player that simulates the object now.</summary>
+    public const ushort ObjectOwner = 0x171;
     public const ushort KickQuietly = 0x156;
     public const ushort Kick = 0x157;
 
