@@ -1,0 +1,350 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Threading.Channels;
+using SacredGameserver.Configuration;
+using SacredGameserver.Logging;
+using SacredGameserver.Network;
+using SacredGameserver.Protocol;
+using SacredGameserver.Protocol.Game;
+using SacredGameserver.Protocol.TinCat;
+
+namespace SacredGameserver.Game;
+
+/// <summary>
+/// The game session: player slots and everything the server keeps about the world. All of it runs on one task that
+/// consumes the network events in order, so no game state needs locking.
+/// </summary>
+public sealed partial class GameSession
+{
+    /// <summary>Messages are flushed in blocks below this size (the original's CAS buffer limit, 0x4EAB70).</summary>
+    private const int MaxBlockBytes = 0xFFA0;
+
+    private static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan LoadingTimeout = TimeSpan.FromMinutes(4);
+    private static readonly TimeSpan SilenceTimeout = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan IdleWarning = TimeSpan.FromMinutes(14);
+    private static readonly TimeSpan IdleKick = TimeSpan.FromMinutes(15);
+
+    private readonly ServerOptions _options;
+    private readonly TinCatServer _net;
+    private readonly DataChecksums _checksums;
+    private readonly Player?[] _slots = new Player?[17];
+    private readonly Dictionary<uint, Player> _byConnection = [];
+    private readonly ObjectRefs _refs = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly ushort _versionCheck;
+    private uint _lastTrigger;
+
+    public GameSession(ServerOptions options, TinCatServer net, DataChecksums checksums)
+    {
+        _options = options;
+        _net = net;
+        _checksums = checksums;
+        _versionCheck = ProtocolVersion.Check();
+        Password = options.Password;
+    }
+
+    /// <summary>Raised on the game task when players join, leave or the session settings change.</summary>
+    public event Action? Changed;
+
+    public string Password { get; private set; }
+
+    public int PlayerCount { get; private set; }
+
+    public IPAddress? PublicAddress { get; set; }
+
+    /// <summary>Server time in milliseconds, the time base of the time sync messages.</summary>
+    private uint Now => (uint)_clock.ElapsedMilliseconds;
+
+    private long Ticks => _clock.ElapsedMilliseconds;
+
+    public IEnumerable<Player> Players => _slots.OfType<Player>();
+
+    public async Task RunAsync(ChannelReader<NetEvent> events, CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TickInterval);
+        var tick = timer.WaitForNextTickAsync(token).AsTask();
+        Task<bool>? read = null;
+        while (!token.IsCancellationRequested)
+        {
+            read ??= events.WaitToReadAsync(token).AsTask();
+            try
+            {
+                await Task.WhenAny(read, tick).ConfigureAwait(false);
+                if (read.IsCompleted)
+                {
+                    if (!await read.ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                    read = null;
+                }
+                if (tick.IsCompleted)
+                {
+                    await tick.ConfigureAwait(false);
+                    CheckTimeouts();
+                    tick = timer.WaitForNextTickAsync(token).AsTask();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            while (events.TryRead(out var e))
+            {
+                try
+                {
+                    Handle(e);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"Error handling {e.GetType().Name} from connection #{e.ConnectionId}", ex);
+                }
+            }
+            FlushAll();
+        }
+    }
+
+    private void Handle(NetEvent e)
+    {
+        switch (e)
+        {
+            case ConnectionOpened opened:
+                OnConnected(opened);
+                break;
+            case ConnectionClosed closed:
+                if (_byConnection.TryGetValue(closed.ConnectionId, out var leaving))
+                {
+                    RemovePlayer(leaving, closed.Reason, notifyConnection: false);
+                }
+                break;
+            case DataReceived data:
+                OnData(data);
+                break;
+            case Command command:
+                command.Action();
+                break;
+        }
+    }
+
+    private void OnConnected(ConnectionOpened e)
+    {
+        var slot = FreeSlot();
+        if (slot == 0)
+        {
+            Log.Info($"{e.RemoteEndPoint} refused: session full");
+            _net.Disconnect(e.ConnectionId, "session full");
+            return;
+        }
+        var player = new Player(slot, e.ConnectionId, e.RemoteEndPoint, Ticks);
+        _slots[slot] = player;
+        _byConnection[e.ConnectionId] = player;
+        Log.Info($"Player #{slot} connected from {e.RemoteEndPoint}");
+    }
+
+    private int FreeSlot()
+    {
+        var limit = Math.Clamp(_options.MaxPlayers, 1, 16);
+        for (var slot = 1; slot <= limit; slot++)
+        {
+            if (_slots[slot] is null)
+            {
+                return slot;
+            }
+        }
+        return 0;
+    }
+
+    private void OnData(DataReceived e)
+    {
+        if (!_byConnection.TryGetValue(e.ConnectionId, out var player))
+        {
+            return;
+        }
+        if (e.Module != CustomData.GameModule)
+        {
+            Log.Debug($"{player}: data for module {e.Module} ignored");
+            return;
+        }
+        if (!MessagePacking.TryUnpack(e.Data.Span, out var block, out var error))
+        {
+            Log.Warning($"{player}: bad message block ({error}), disconnecting");
+            RemovePlayer(player, "corrupt data", notifyConnection: true);
+            return;
+        }
+        player.LastReceive = Ticks;
+        foreach (var message in GameMessage.Split(block))
+        {
+            if (_slots[player.Slot] != player)
+            {
+                return;
+            }
+            OnMessage(player, message);
+        }
+    }
+
+    private void OnMessage(Player player, GameMessage message)
+    {
+        if (_options.TraceMessages)
+        {
+            Log.Debug($"<- {player} {MessageType.Name(message.Type)} {message.Length - GameMessage.HeaderSize}b seq {message.Sequence}");
+        }
+
+        if (message.Type == MessageType.FirstContact)
+        {
+            OnFirstContact(player, message);
+            return;
+        }
+        if (player.State == PlayerState.Connected)
+        {
+            Log.Debug($"{player}: {MessageType.Name(message.Type)} before first contact ignored");
+            return;
+        }
+        if (message.Sender != player.Slot || !message.ChecksumValid)
+        {
+            Log.Warning($"{player}: {MessageType.Name(message.Type)} with sender #{message.Sender} or a bad checksum ignored");
+            return;
+        }
+        if (message.Sequence > player.LastInSequence)
+        {
+            var expected = (ushort)(player.LastInSequence + 1);
+            player.LastInSequence = expected;
+            if (message.Sequence != expected)
+            {
+                Log.Debug($"{player}: message id {message.Sequence}, expected {expected}");
+            }
+        }
+        Dispatch(player, message);
+    }
+
+    /// <summary>Queues a message for a player; it goes out with the next flush.</summary>
+    private void Send(Player player, byte[] message)
+    {
+        if (_options.TraceMessages)
+        {
+            var m = new GameMessage(message);
+            Log.Debug($"-> {player} {MessageType.Name(m.Type)} {m.Length - GameMessage.HeaderSize}b");
+        }
+        if (player.OutboxBytes + message.Length > MaxBlockBytes)
+        {
+            Flush(player);
+        }
+        player.Outbox.Add(message);
+        player.OutboxBytes += message.Length;
+    }
+
+    private void Send(Player player, ushort type, ReadOnlySpan<byte> body, int origin = GameMessage.ServerOrigin) =>
+        Send(player, GameMessage.Create(type, body, origin));
+
+    /// <summary>Sends to every player that passes <paramref name="filter"/>, except the origin.</summary>
+    private void Broadcast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool>? filter = null)
+    {
+        var message = GameMessage.Create(type, body, origin);
+        foreach (var p in Players)
+        {
+            if (p.Slot != origin && p.IsReady && (filter is null || filter(p)))
+            {
+                Send(p, (byte[])message.Clone());
+            }
+        }
+    }
+
+    private void FlushAll()
+    {
+        foreach (var p in Players)
+        {
+            Flush(p);
+        }
+    }
+
+    private void Flush(Player player)
+    {
+        if (player.Outbox.Count == 0)
+        {
+            return;
+        }
+        var block = new byte[player.OutboxBytes];
+        var offset = 0;
+        foreach (var m in player.Outbox)
+        {
+            GameMessage.StampSequence(m, ++player.OutSequence);
+            m.CopyTo(block, offset);
+            offset += m.Length;
+        }
+        player.Outbox.Clear();
+        player.OutboxBytes = 0;
+        var packed = MessagePacking.Pack(block, CompressionLevel.Fastest);
+        _net.Send(player.ConnectionId, CustomData.Create(CustomData.GameModule, 0, packed));
+    }
+
+    private void CheckTimeouts()
+    {
+        var now = Ticks;
+        foreach (var p in Players.ToList())
+        {
+            switch (p.State)
+            {
+                case PlayerState.Connected when now - p.ConnectedAt > _options.FirstContactTimeout.TotalMilliseconds:
+                    RemovePlayer(p, "no first contact", notifyConnection: true);
+                    break;
+                case PlayerState.Approved when now - p.ConnectedAt > LoadingTimeout.TotalMilliseconds:
+                    RemovePlayer(p, "loading took too long", notifyConnection: true);
+                    break;
+                case PlayerState.InGame when now - p.LastReceive > SilenceTimeout.TotalMilliseconds:
+                    RemovePlayer(p, "no data", notifyConnection: true);
+                    break;
+                case PlayerState.InGame when !p.IsHost && now - p.LastActivity > IdleKick.TotalMilliseconds:
+                    RemovePlayer(p, "idle", notifyConnection: true);
+                    break;
+                case PlayerState.InGame when !p.IsHost && now - p.LastActivity > IdleWarning.TotalMilliseconds && !p.IdleWarned:
+                    p.IdleWarned = true;
+                    SendSystemChat(p, "You will be kicked in one minute for being idle.");
+                    break;
+            }
+        }
+    }
+
+    private void RemovePlayer(Player player, string reason, bool notifyConnection)
+    {
+        if (_slots[player.Slot] != player)
+        {
+            return;
+        }
+        _slots[player.Slot] = null;
+        _byConnection.Remove(player.ConnectionId);
+        if (notifyConnection)
+        {
+            Flush(player);
+            _net.Disconnect(player.ConnectionId, reason);
+        }
+        Log.Info($"Player {player} left: {reason}");
+        if (player.IsReady)
+        {
+            PlayerCount--;
+            var released = _refs.Release(player.Slot);
+            if (released > 0)
+            {
+                Log.Debug($"Released {released} object refs of #{player.Slot}");
+            }
+            Broadcast(MessageType.PlayerLeft, BitConverter.GetBytes(player.Slot), player.Slot);
+            if (player.IsHost)
+            {
+                ChooseNewHost();
+            }
+            SendPlayerList();
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Kicks with a message to the player first (0x4D6AC0).</summary>
+    public void Kick(int slot, string reason)
+    {
+        if (slot is < 1 or > 16 || _slots[slot] is not { } player)
+        {
+            return;
+        }
+        SendSystemChat(player, $"You have been kicked: {reason}");
+        RemovePlayer(player, $"kicked ({reason})", notifyConnection: true);
+    }
+}

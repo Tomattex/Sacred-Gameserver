@@ -1,0 +1,199 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using SacredGameserver.Configuration;
+using SacredGameserver.Protocol;
+using SacredGameserver.Protocol.Game;
+using SacredGameserver.Protocol.TinCat;
+
+namespace SacredGameserver.Tests;
+
+/// <summary>Runs the whole server on loopback against a scripted client.</summary>
+public class SessionTests
+{
+    [Fact]
+    public async Task FirstContactIsAnsweredWithWelcomeAndPlayerList()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions { SessionName = "Test" });
+        await using var client = await FakeClient.ConnectAsync(server.Port);
+
+        await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Seraphim")));
+        var messages = await client.ReceiveUntilAsync(MessageType.TimeSync);
+
+        var welcome = messages.Single(m => m.Type == MessageType.Welcome);
+        Assert.Equal(1, welcome.Body[0] & 1);
+        Assert.Equal(1, welcome.Body[1]);
+
+        var list = messages.Single(m => m.Type == MessageType.PlayerList);
+        Assert.Equal(834 * 17, list.Body.Length);
+        Assert.Equal("Seraphim", Utf16(list.Body.Slice(834 + 0x16, 256)));
+        Assert.Equal(1, list.Body[834 + 7]);
+    }
+
+    [Fact]
+    public async Task WrongVersionIsRefused()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var client = await FakeClient.ConnectAsync(server.Port);
+
+        var body = FakeClient.FirstContactBody("Old");
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ProtocolVersion.Check(2025));
+        await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));
+
+        var refused = (await client.ReceiveUntilAsync(MessageType.Refused)).Last();
+        Assert.Equal((uint)RefuseReason.Version, BinaryPrimitives.ReadUInt32LittleEndian(refused.Body));
+    }
+
+    [Fact]
+    public async Task RefsAndChatReachThePlayers()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await FakeClient.ConnectAsync(server.Port);
+        await host.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Host")));
+        await host.ReceiveUntilAsync(MessageType.TimeSync);
+        await using var joiner = await FakeClient.ConnectAsync(server.Port);
+        await joiner.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Joiner")));
+        await joiner.ReceiveUntilAsync(MessageType.TimeSync);
+
+        await host.SendAsync(GameMessage.Create(MessageType.RequestRefs, BitConverter.GetBytes(100), origin: 0, sender: 1));
+        var refs = (await host.ReceiveUntilAsync(MessageType.RequestRefs)).Last();
+        Assert.Equal(400, refs.Body.Length);
+
+        var chat = new byte[0x104];
+        Encoding.Unicode.GetBytes("hola", chat.AsSpan(4));
+        await host.SendAsync(GameMessage.Create(MessageType.ChatPublic, chat, origin: 0, sender: 1));
+        var heard = (await joiner.ReceiveUntilAsync(MessageType.ChatPublic)).Last();
+        Assert.Equal(1, heard.Origin);
+        Assert.Equal("hola", Utf16(heard.Body[4..]));
+    }
+
+    private static string Utf16(ReadOnlySpan<byte> data)
+    {
+        var n = 0;
+        while (n * 2 + 1 < data.Length && (data[n * 2] | data[n * 2 + 1]) != 0)
+        {
+            n++;
+        }
+        return Encoding.Unicode.GetString(data[..(n * 2)]);
+    }
+}
+
+internal sealed class TestServer : IAsyncDisposable
+{
+    private readonly CancellationTokenSource _cts = new();
+    private Task _run = Task.CompletedTask;
+
+    public int Port { get; private init; }
+
+    public static async Task<TestServer> StartAsync(ServerOptions options)
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        options.TcpPort = port;
+        options.LanPort = 0;
+        options.BindAddress = IPAddress.Loopback;
+        options.PublicAddress = IPAddress.Loopback;
+        options.LogFile = null;
+        options.DataCheck = DataCheckMode.FirstPlayer;
+        var server = new TestServer { Port = port };
+        server._run = new ServerHost(options).RunAsync(server._cts.Token);
+        await Task.Delay(100);
+        return server;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cts.CancelAsync();
+        try
+        {
+            await _run;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+}
+
+internal sealed class FakeClient : IAsyncDisposable
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+    private readonly TcpClient _tcp;
+    private readonly TinCatStream _stream;
+    private uint _id;
+
+    private FakeClient(TcpClient tcp)
+    {
+        _tcp = tcp;
+        _stream = new TinCatStream(tcp.GetStream());
+    }
+
+    public static async Task<FakeClient> ConnectAsync(int port)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        var client = new FakeClient(tcp);
+        using var cts = new CancellationTokenSource(Timeout);
+        await client._stream.WriteAsync(0, TinCatHeader.LogOnDestination, TinCatMessageType.LogMeOn,
+            new TinCatLogOn(TinCatHeader.LogOnDestination, "user", "passwor").ToArray(), cts.Token);
+        var frame = await client._stream.ReadAsync(cts.Token);
+        Assert.Equal(TinCatMessageType.LogOnAccepted, frame!.Header.Type);
+        Assert.True(TinCatLogOn.TryRead(frame.Body, out var accepted));
+        client._id = accepted.ConnectionId;
+        return client;
+    }
+
+    public static byte[] FirstContactBody(string name)
+    {
+        var body = new byte[FirstContact.MinimumSize];
+        BinaryPrimitives.WriteInt32LittleEndian(body, -1);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ProtocolVersion.Check());
+        body[7] = 1;
+        body[8] = 2;
+        Encoding.Unicode.GetBytes(name, body.AsSpan(FirstContact.NameOffset));
+        return body;
+    }
+
+    public async Task SendAsync(byte[] message)
+    {
+        using var cts = new CancellationTokenSource(Timeout);
+        var packed = MessagePacking.Pack(message);
+        await _stream.WriteAsync(_id, TinCatHeader.ServerId, TinCatMessageType.CustomData,
+            CustomData.Create(CustomData.GameModule, 0, packed), cts.Token);
+    }
+
+    public async Task<List<GameMessage>> ReceiveUntilAsync(ushort type)
+    {
+        using var cts = new CancellationTokenSource(Timeout);
+        var seen = new List<GameMessage>();
+        while (true)
+        {
+            var frame = await _stream.ReadAsync(cts.Token) ?? throw new EndOfStreamException();
+            if (frame.Header.Type != TinCatMessageType.CustomData)
+            {
+                continue;
+            }
+            Assert.True(CustomData.TryRead(frame.Body, out var module, out _, out var data));
+            Assert.Equal(CustomData.GameModule, module);
+            Assert.True(MessagePacking.TryUnpack(data.Span, out var block, out var error), error);
+            foreach (var m in GameMessage.Split(block))
+            {
+                Assert.True(m.ChecksumValid);
+                seen.Add(m);
+                if (m.Type == type)
+                {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stream.DisposeAsync();
+        _tcp.Dispose();
+    }
+}

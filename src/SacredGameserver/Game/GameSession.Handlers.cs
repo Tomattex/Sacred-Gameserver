@@ -1,0 +1,329 @@
+using System.Buffers.Binary;
+using System.Text;
+using SacredGameserver.Logging;
+using SacredGameserver.Protocol.Game;
+using SacredGameserver.Protocol.Lobby;
+
+namespace SacredGameserver.Game;
+
+public sealed partial class GameSession
+{
+    // Game messages handled natively; see Dispatch for the rest.
+    private const ushort LeftWorld = 0x015;
+    private const ushort LeftWorldHost = 0x016;
+    private const ushort EnteredWorld = 0x017;
+    private const ushort EnteredWorldHost = 0x018;
+
+    /// <summary>Refs every other player gets when the host enters the world (0x4CA0D3).</summary>
+    private const int JoinerRefs = 1000;
+
+    private const int ChatBodySize = 0x104;
+
+    /// <summary>
+    /// Types gameserver.exe has a handler for (its dispatch table at 0x4CC6E0). Those not implemented here are
+    /// relayed to the other players, which is what most of those handlers end with; the original ignores every
+    /// other type, and so does this server.
+    /// </summary>
+    private static readonly HashSet<ushort> VanillaHandled =
+    [
+        0x003, 0x004, 0x005, 0x006, 0x007, 0x009, 0x00A, 0x00F, 0x012, 0x015, 0x016, 0x017, 0x018, 0x019, 0x01A,
+        0x01B, 0x01C, 0x01D, 0x01E, 0x021, 0x022, 0x023, 0x024, 0x025, 0x029, 0x031, 0x032, 0x034, 0x035, 0x036,
+        0x037, 0x038, 0x039, 0x03A, 0x03B, 0x03C, 0x03D, 0x03E, 0x040, 0x041, 0x042, 0x043, 0x044, 0x045,
+        0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x109, 0x10A, 0x10B, 0x10C, 0x10D, 0x10E, 0x10F, 0x111,
+        0x112, 0x113, 0x114, 0x118, 0x119, 0x11A, 0x11B, 0x11C, 0x11D, 0x11E, 0x11F, 0x120, 0x121, 0x122, 0x123,
+        0x125, 0x126, 0x127, 0x128, 0x129, 0x12A, 0x12B, 0x12C, 0x12D, 0x12E, 0x12F, 0x130, 0x131, 0x134, 0x135,
+        0x138, 0x139, 0x13B, 0x13C, 0x13E, 0x13F, 0x140, 0x141, 0x144, 0x145, 0x146, 0x147, 0x148, 0x149, 0x14A,
+        0x14B, 0x14C, 0x14D, 0x14E, 0x14F, 0x150, 0x151, 0x152, 0x153, 0x154, 0x155, 0x156, 0x157, 0x15A, 0x15B,
+        0x15C, 0x15D, 0x15E, 0x160, 0x161, 0x162, 0x163, 0x164, 0x165, 0x166, 0x167, 0x168, 0x169, 0x16B, 0x16C,
+        0x16D, 0x16E, 0x16F, 0x170, 0x172, 0x173, 0x174, 0x175, 0x176, 0x177, 0x178, 0x179, 0x17A, 0x17B, 0x17C,
+        0x17D, 0x17F, 0x180, 0x181, 0x182, 0x183, 0x184, 0x185, 0x186, 0x187, 0x188, 0x189, 0x18A, 0x18C, 0x18D,
+        0x18E, 0x18F, 0x190, 0x191, 0x192, 0x193, 0x194, 0x195, 0x196, 0x197, 0x198, 0x199, 0x19B, 0x19C, 0x19D,
+        0x1A4, 0x1A5, 0x1A6, 0x1A9, 0x1AE, 0x1AF, 0x1B0, 0x1B1, 0x1B2, 0x1B3, 0x1B4, 0x1B5, 0x1B6, 0x1B7, 0x1B8,
+        0x1B9, 0x1BA, 0x1BB, 0x1BC, 0x1BD, 0x1BE, 0x1BF, 0x1C0, 0x1C1, 0x1C2, 0x1C3, 0x1C4, 0x1C5, 0x1C6, 0x1C7,
+        0x1C8, 0x1C9, 0x1CB, 0x1CC, 0x1CD, 0x1CE, 0x1CF, 0x1D0, 0x1D1, 0x1D2, 0x1D3, 0x1D4, 0x1D5,
+    ];
+
+    /// <summary>Types the original drops on purpose (its handler only logs): 0x00B, 0x046, 0x048, 0x108, ...</summary>
+    private static readonly HashSet<ushort> VanillaIgnored = [0x00B, 0x046, 0x048, 0x108, 0x19A, 0x1A7, 0x1A8];
+
+    private void Dispatch(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        switch (message.Type)
+        {
+            case MessageType.ChatPublic:
+            case MessageType.ChatTeam:
+                OnChat(player, message.Type, body);
+                return;
+            case MessageType.ChatPrivate:
+                OnPrivateChat(player, body);
+                return;
+            case MessageType.Password:
+                OnPassword(player, message);
+                return;
+            case EnteredWorld:
+            case EnteredWorldHost:
+                OnEnteredWorld(player, message);
+                return;
+            case LeftWorld:
+            case LeftWorldHost:
+                player.State = PlayerState.Approved;
+                Relay(player, message);
+                SendPlayerList();
+                return;
+            case MessageType.TimeSync when body.Length >= 8:
+                OnTimeSync(player, body);
+                return;
+            case MessageType.TimeSyncReply when body.Length >= 8:
+                player.RoundTrip = (int)(Now - BinaryPrimitives.ReadUInt32LittleEndian(body[4..]));
+                return;
+            case MessageType.LobbyForwardA or MessageType.LobbyForwardB when body.Length >= 4:
+                ForwardByLobbyId(player, message);
+                return;
+            case MessageType.RequestRefs when body.Length >= 4:
+                GrantRefs(player, BinaryPrimitives.ReadInt32LittleEndian(body));
+                return;
+            case MessageType.RequestTriggers when body.Length >= 8:
+                OnRequestTriggers(player, body);
+                return;
+            case MessageType.ClaimRefs:
+                OnClaimRefs(player, body);
+                return;
+            case MessageType.Kick or MessageType.KickQuietly when body.Length >= 8:
+                OnKickRequest(player, message.Type, body);
+                return;
+        }
+
+        if (VanillaIgnored.Contains(message.Type))
+        {
+            return;
+        }
+        if (VanillaHandled.Contains(message.Type))
+        {
+            player.LastActivity = Ticks;
+            player.IdleWarned = false;
+            Relay(player, message);
+            return;
+        }
+        Log.Debug($"{player}: unhandled {MessageType.Name(message.Type)} dropped");
+    }
+
+    /// <summary>Re-sends a player's message to the other players with the player as origin.</summary>
+    private void Relay(Player from, GameMessage message) =>
+        Broadcast(message.Type, message.Body, from.Slot);
+
+    private void OnChat(Player player, ushort type, ReadOnlySpan<byte> body)
+    {
+        var text = ReadUtf16(body.Length > 4 ? body[4..] : []);
+        if (text.Length == 0)
+        {
+            return;
+        }
+        player.LastActivity = Ticks;
+        player.IdleWarned = false;
+        Log.Info($"#{player.Slot} {player.Name}: {text}");
+        var chat = ChatBody(0, text);
+        var bit = 1u << (player.Slot - 1);
+        Broadcast(type, chat, player.Slot, p => (p.ChatIgnoreMask & bit) == 0);
+    }
+
+    /// <summary>0x003: the body's first dword is a slot, 0x11 for the server, or a lobby id.</summary>
+    private void OnPrivateChat(Player player, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 6)
+        {
+            return;
+        }
+        var target = BinaryPrimitives.ReadInt32LittleEndian(body);
+        var text = ReadUtf16(body[4..]);
+        Player? to = target switch
+        {
+            >= 1 and <= 16 => _slots[target],
+            > 16 => Players.FirstOrDefault(p => p.LobbyId == target),
+            _ => null,
+        };
+        if (to is null || !to.IsReady)
+        {
+            return;
+        }
+        Log.Info($"#{player.Slot} {player.Name} -> #{to.Slot} {to.Name}: {text}");
+        Send(to, MessageType.ChatPrivate, ChatBody(to.Slot, text), player.Slot);
+    }
+
+    /// <summary>A chat line from the server itself (origin 0 is shown as a system message).</summary>
+    private void SendSystemChat(Player player, string text) =>
+        Send(player, MessageType.ChatPublic, ChatBody(0, text), origin: 0);
+
+    public void BroadcastSystemChat(string text)
+    {
+        foreach (var p in Players.Where(p => p.IsReady))
+        {
+            SendSystemChat(p, text);
+        }
+    }
+
+    private static byte[] ChatBody(int target, string text)
+    {
+        var body = new byte[ChatBodySize];
+        BinaryPrimitives.WriteInt32LittleEndian(body, target);
+        var max = (ChatBodySize - 4) / 2 - 1;
+        Encoding.Unicode.GetBytes(text.Length > max ? text[..max] : text, body.AsSpan(4));
+        return body;
+    }
+
+    /// <summary>
+    /// 0x017 a player, 0x018 the host entered the world (0x4C9F72). The host's message carries the number of
+    /// sectors; from then on the session is running and every other player gets refs to create objects.
+    /// </summary>
+    private void OnEnteredWorld(Player player, GameMessage message)
+    {
+        player.State = PlayerState.InGame;
+        player.LastActivity = Ticks;
+        if (message.Type == EnteredWorldHost && message.Body.Length >= 4)
+        {
+            WorldSectors = BinaryPrimitives.ReadInt32LittleEndian(message.Body);
+            Running = true;
+            Log.Info($"Host: the world has {WorldSectors} sectors; {player} is in the game, joiners may follow");
+            foreach (var p in Players)
+            {
+                if (p.IsReady && !p.IsHost)
+                {
+                    GrantRefs(p, JoinerRefs);
+                }
+            }
+            Broadcast(message.Type, message.Body, GameMessage.ServerOrigin, p => p != player);
+            Changed?.Invoke();
+        }
+        else
+        {
+            // The original now walks every sector and sends the player the objects it holds (UpdateSector,
+            // 0x4CD040). Without a server-side world copy the player only sees what the others send from now on.
+            Relay(player, message);
+        }
+        SendPlayerList();
+    }
+
+    public int WorldSectors { get; private set; }
+
+    /// <summary>The host is in the world (session flag 0x80).</summary>
+    public bool Running { get; private set; }
+
+    public ServerFlags Flags
+    {
+        get
+        {
+            var flags = _options.Flags;
+            if (Password.Length > 0)
+            {
+                flags |= ServerFlags.HasPassword;
+            }
+            if (Running)
+            {
+                flags |= ServerFlags.Running;
+            }
+            return flags;
+        }
+    }
+
+    /// <summary>0x041 (queued for every approved player): the first time sync request, 0x043.</summary>
+    private void StartTimeSync(Player player)
+    {
+        Span<byte> body = stackalloc byte[16];
+        BinaryPrimitives.WriteUInt32LittleEndian(body[4..], Now);
+        BinaryPrimitives.WriteUInt32LittleEndian(body[8..], (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        BinaryPrimitives.WriteInt32LittleEndian(body[12..], player.RoundTrip);
+        Send(player, MessageType.TimeSync, body);
+    }
+
+    /// <summary>0x043 from a client: answered with 0x044 {its two dwords, server time}.</summary>
+    private void OnTimeSync(Player player, ReadOnlySpan<byte> body)
+    {
+        Span<byte> reply = stackalloc byte[12];
+        body[..8].CopyTo(reply);
+        BinaryPrimitives.WriteUInt32LittleEndian(reply[8..], Now);
+        Send(player, MessageType.TimeSyncReply, reply);
+    }
+
+    private void ForwardByLobbyId(Player player, GameMessage message)
+    {
+        var lobbyId = BinaryPrimitives.ReadInt32LittleEndian(message.Body);
+        var to = Players.FirstOrDefault(p => p.IsReady && p.LobbyId == lobbyId);
+        if (to is not null)
+        {
+            Send(to, message.Type, message.Body, player.Slot);
+        }
+    }
+
+    /// <summary>0x153: hands out object refs, answered with 0x153 {u32 refs[]} (0x4D6110).</summary>
+    private void GrantRefs(Player player, int count)
+    {
+        if (count <= 0 || count >= ObjectRefs.End)
+        {
+            return;
+        }
+        var refs = _refs.Allocate(player.Slot, count);
+        if (refs is null)
+        {
+            Log.Error($"Out of object refs: {player} asked for {count}, {_refs.FreeCount} left");
+            return;
+        }
+        var body = new byte[refs.Length * 4];
+        for (var i = 0; i < refs.Length; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(i * 4), refs[i]);
+        }
+        Send(player, MessageType.RequestRefs, body);
+        Log.Debug($"{player} requested {count} free object refs ({refs[0]}-{refs[^1]})");
+    }
+
+    /// <summary>0x155: the player already uses these refs (a savegame's objects).</summary>
+    private void OnClaimRefs(Player player, ReadOnlySpan<byte> body)
+    {
+        var refs = new int[body.Length / 4];
+        for (var i = 0; i < refs.Length; i++)
+        {
+            refs[i] = BinaryPrimitives.ReadInt32LittleEndian(body[(i * 4)..]);
+        }
+        _refs.Claim(player.Slot, refs);
+        Log.Debug($"{player} has taken {refs.Length} refs by force");
+    }
+
+    /// <summary>0x154 {u32 lowest, u32 count}: answered with {u32 first, u32 count} (0x4C4B10).</summary>
+    private void OnRequestTriggers(Player player, ReadOnlySpan<byte> body)
+    {
+        var lowest = BinaryPrimitives.ReadUInt32LittleEndian(body);
+        var count = BinaryPrimitives.ReadUInt32LittleEndian(body[4..]);
+        if (lowest > _lastTrigger)
+        {
+            _lastTrigger = lowest;
+        }
+        Span<byte> reply = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(reply, _lastTrigger + 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(reply[4..], count);
+        _lastTrigger += count;
+        Send(player, MessageType.RequestTriggers, reply);
+        Log.Debug($"{player} requested {count} free triggers, last used is now {_lastTrigger}");
+    }
+
+    /// <summary>0x156 / 0x157 {u32 slot, u32 reason}: only the host may kick (0x4C4A5B).</summary>
+    private void OnKickRequest(Player player, ushort type, ReadOnlySpan<byte> body)
+    {
+        if (!player.IsHost)
+        {
+            Span<byte> error = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(error, 0x64);
+            Send(player, MessageType.Error, error);
+            return;
+        }
+        var slot = BinaryPrimitives.ReadInt32LittleEndian(body);
+        var reason = BinaryPrimitives.ReadInt32LittleEndian(body[4..]);
+        if (slot is < 1 or > 16 || _slots[slot] is not { } target || target == player)
+        {
+            return;
+        }
+        Log.Info(type == MessageType.Kick
+            ? $"#{slot} kicked from the game by the host (reason {reason})"
+            : $"#{slot} kicked quietly by the host (reason {reason})");
+        RemovePlayer(target, "kicked by the host", notifyConnection: true);
+    }
+}

@@ -1,0 +1,15 @@
+bin/
+obj/
+artifacts/
+publish/
+TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/*
+!.vscode/settings.json
+
+# Runtime output of a local server run
+*.log
+data/

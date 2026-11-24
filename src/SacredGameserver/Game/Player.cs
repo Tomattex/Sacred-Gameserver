@@ -1,0 +1,69 @@
+using System.Net;
+using SacredGameserver.Protocol.Game;
+
+namespace SacredGameserver.Game;
+
+public enum PlayerState
+{
+    /// <summary>TinCat logon done, waiting for <see cref="MessageType.FirstContact"/>.</summary>
+    Connected,
+
+    /// <summary>First contact accepted; loading the world.</summary>
+    Approved,
+
+    /// <summary>In the world.</summary>
+    InGame,
+}
+
+/// <summary>One of the 16 player slots. The slot number is also the player's hero object id.</summary>
+public sealed class Player
+{
+    public Player(int slot, uint connectionId, IPEndPoint endPoint, long now)
+    {
+        Slot = slot;
+        ConnectionId = connectionId;
+        EndPoint = endPoint;
+        ConnectedAt = LastReceive = LastActivity = now;
+    }
+
+    public int Slot { get; }
+    public uint ConnectionId { get; }
+    public IPEndPoint EndPoint { get; }
+    public PlayerState State { get; set; } = PlayerState.Connected;
+
+    public int LobbyId { get; set; } = -1;
+    public string Name { get; set; } = "";
+    public byte DataFlow { get; set; }
+    public byte HeroClass { get; set; }
+    public byte Unknown6 { get; set; }
+    public bool IsHost { get; set; }
+    public bool PasswordAccepted { get; set; }
+    public byte[] Hero { get; set; } = [];
+
+    /// <summary>Bit n-1 set: chat from player n is ignored.</summary>
+    public uint ChatIgnoreMask { get; set; }
+
+    public long ConnectedAt { get; }
+    public long LastReceive { get; set; }
+
+    /// <summary>Last message that counts as player activity (for the idle kick).</summary>
+    public long LastActivity { get; set; }
+
+    public bool IdleWarned { get; set; }
+
+    public int PasswordTries { get; set; }
+
+    /// <summary>Round trip of the last time sync, in milliseconds.</summary>
+    public int RoundTrip { get; set; }
+
+    public ushort LastInSequence { get; set; }
+    public ushort OutSequence { get; set; }
+
+    /// <summary>Messages queued for the next flush, already carrying their header.</summary>
+    public List<byte[]> Outbox { get; } = [];
+    public int OutboxBytes { get; set; }
+
+    public bool IsReady => State != PlayerState.Connected;
+
+    public override string ToString() => Name.Length > 0 ? $"#{Slot} {Name}" : $"#{Slot}";
+}

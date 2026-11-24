@@ -1,0 +1,231 @@
+using System.Buffers.Binary;
+using System.Text;
+using SacredGameserver.Logging;
+using SacredGameserver.Protocol.Game;
+
+namespace SacredGameserver.Game;
+
+public sealed partial class GameSession
+{
+    // Welcome flags (0x4EB8E9..0x4EBDA3): 0x01 host, 0x02 session starting, 0x04 the session is running
+    // (the host is in the world), 0x08 the lobby verified the player.
+    private const byte WelcomeHost = 0x01;
+    private const byte WelcomeSavegame = 0x04;
+
+    // Player list record (0x4D3030): 17 records of 834 bytes, record 0 describes the session.
+    private const int ListRecordSize = 834;
+    private const int ListSize = ListRecordSize * 17;
+
+    private byte[] _lastPlayerList = [];
+
+    private void OnFirstContact(Player player, GameMessage message)
+    {
+        if (player.State != PlayerState.Connected)
+        {
+            Log.Warning($"{player}: second first contact ignored");
+            return;
+        }
+        if (!FirstContact.TryParse(message.Body, out var contact))
+        {
+            Log.Warning($"{player}: first contact of {message.Body.Length} bytes is too short");
+            Refuse(player, RefuseReason.Version, 0);
+            return;
+        }
+
+        Log.Info($"FIRSTCONTACT from #{player.Slot}: '{contact.Name}', lobby id {contact.LobbyId}, version {contact.VersionCheck}");
+
+        if (contact.VersionCheck != _versionCheck)
+        {
+            Log.Info($"{player} refused: version check {contact.VersionCheck}, server has {_versionCheck}");
+            Refuse(player, RefuseReason.Version, 0);
+            return;
+        }
+        if (contact.LobbyId != -1 && Players.Any(p => p != player && p.IsReady && p.LobbyId == contact.LobbyId))
+        {
+            Log.Info($"{player} refused: lobby id {contact.LobbyId} is already in the session");
+            Refuse(player, RefuseReason.LobbyIdInUse, 0);
+            return;
+        }
+        var mismatch = _checksums.Check(contact);
+        if (mismatch != 0)
+        {
+            Log.Info($"{player} refused: data files differ (mask 0x{mismatch:X})");
+            Refuse(player, RefuseReason.DataFiles, mismatch);
+            return;
+        }
+        _checksums.Learn(contact);
+
+        player.Name = contact.Name;
+        player.LobbyId = contact.LobbyId;
+        player.DataFlow = contact.DataFlow;
+        player.HeroClass = contact.HeroClass;
+        player.Unknown6 = contact.Unknown6;
+        player.Hero = contact.Hero.ToArray();
+        player.State = PlayerState.Approved;
+        player.PasswordAccepted = Password.Length == 0;
+        PlayerCount++;
+
+        byte flags = 0;
+        if (!Players.Any(p => p.IsHost))
+        {
+            player.IsHost = true;
+            flags |= WelcomeHost;
+            Log.Info($"{player} is host");
+        }
+        if (Running)
+        {
+            flags |= WelcomeSavegame;
+        }
+        Span<byte> welcome = stackalloc byte[6];
+        welcome[0] = flags;
+        welcome[1] = (byte)player.Slot;
+        Send(player, MessageType.Welcome, welcome);
+        Log.Info($"Player {player} approved");
+
+        if (player.PasswordAccepted)
+        {
+            SendPlayerList();
+        }
+        StartTimeSync(player);
+        if (Running)
+        {
+            // Joining a running session: refs to create objects right away (0x4EC087).
+            GrantRefs(player, JoinerRefs);
+        }
+        Changed?.Invoke();
+    }
+
+    private void Refuse(Player player, RefuseReason reason, uint mismatch)
+    {
+        Span<byte> body = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)reason);
+        BinaryPrimitives.WriteUInt32LittleEndian(body[4..], mismatch);
+        Send(player, MessageType.Refused, body, origin: 0);
+        RemovePlayer(player, $"refused ({reason})", notifyConnection: true);
+    }
+
+    /// <summary>
+    /// 0x012 (0x4CA22E): the session password, or a new one from the host of a session without one.
+    /// Answers 0x014 (accepted) or 0x013 (wrong); a player guessing too often is kicked.
+    /// </summary>
+    private void OnPassword(Player player, GameMessage message)
+    {
+        var text = ReadUtf16(message.Body);
+        if (text.Length == 0)
+        {
+            Log.Warning($"Empty password received from {player}");
+            return;
+        }
+        if (Password.Length > 0)
+        {
+            if (string.Equals(text, Password, StringComparison.OrdinalIgnoreCase))
+            {
+                player.PasswordAccepted = true;
+                player.PasswordTries = 0;
+                Send(player, MessageType.PasswordAccepted, []);
+                SendPlayerList();
+                Log.Info($"{player} has sent the correct password");
+                return;
+            }
+            player.PasswordTries++;
+            Send(player, MessageType.PasswordWrong, []);
+            Log.Info($"{player} has sent the wrong password");
+            if (player.PasswordTries >= MaxPasswordTries)
+            {
+                Kick(player.Slot, "too many wrong passwords");
+            }
+            return;
+        }
+        if (player.IsHost && player.State == PlayerState.Approved)
+        {
+            Password = text;
+            player.PasswordAccepted = true;
+            Send(player, MessageType.PasswordAccepted, []);
+            SendPlayerList();
+            Log.Info($"{player} has set a new password");
+            Changed?.Invoke();
+        }
+    }
+
+    private const int MaxPasswordTries = 5;
+
+    /// <summary>
+    /// 0x01B to everyone who passed the password (0x4D3030). Sent only when it changed, except to
+    /// <paramref name="force"/>, which always gets it.
+    /// </summary>
+    private void SendPlayerList(Player? force = null)
+    {
+        var list = BuildPlayerList();
+        var changed = !list.AsSpan().SequenceEqual(_lastPlayerList);
+        _lastPlayerList = list;
+        foreach (var p in Players)
+        {
+            if (p.IsReady && p.PasswordAccepted && (changed || p == force))
+            {
+                Send(p, MessageType.PlayerList, list);
+            }
+        }
+    }
+
+    private byte[] BuildPlayerList()
+    {
+        var list = new byte[ListSize];
+        var session = list.AsSpan(0, ListRecordSize);
+        if (PublicAddress is not null)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(session,
+                BinaryPrimitives.ReadUInt32BigEndian(PublicAddress.MapToIPv4().GetAddressBytes()));
+        }
+        WriteUtf16(session.Slice(0x16, 256), _options.SessionName);
+
+        for (var slot = 1; slot <= 16; slot++)
+        {
+            if (_slots[slot] is not { IsReady: true } p)
+            {
+                continue;
+            }
+            var r = list.AsSpan(slot * ListRecordSize, ListRecordSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(r, p.ConnectionId);
+            r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
+            r[0x05] = p.Unknown6;
+            r[0x06] = (byte)(p.State == PlayerState.InGame ? 1 : 0);
+            r[0x07] = (byte)(p.IsHost ? 1 : 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(r[0x0C..], p.DataFlow);
+            BinaryPrimitives.WriteInt32LittleEndian(r[0x12..], p.LobbyId);
+            WriteUtf16(r.Slice(0x16, 256), p.Name);
+            p.Hero.AsSpan(0, Math.Min(p.Hero.Length, FirstContact.HeroBytes)).CopyTo(r[0x116..]);
+        }
+        return list;
+    }
+
+    /// <summary>Makes the first suitable player host (TransferHost 0x4CDC50): 0x00D to the new host.</summary>
+    private void ChooseNewHost()
+    {
+        var next = Players.FirstOrDefault(p => p.State == PlayerState.InGame)
+            ?? Players.FirstOrDefault(p => p.IsReady);
+        if (next is null)
+        {
+            Log.Info("No player left to take over as host");
+            return;
+        }
+        next.IsHost = true;
+        Send(next, MessageType.YouAreHost, []);
+        Log.Info($"Host changed to {next}");
+    }
+
+    private static string ReadUtf16(ReadOnlySpan<byte> data)
+    {
+        var chars = 0;
+        while ((chars + 1) * 2 <= data.Length && BinaryPrimitives.ReadUInt16LittleEndian(data[(chars * 2)..]) != 0)
+        {
+            chars++;
+        }
+        return Encoding.Unicode.GetString(data[..(chars * 2)]);
+    }
+
+    private static void WriteUtf16(Span<byte> field, string text)
+    {
+        var max = field.Length / 2 - 1;
+        Encoding.Unicode.GetBytes(text.Length > max ? text[..max] : text, field);
+    }
+}

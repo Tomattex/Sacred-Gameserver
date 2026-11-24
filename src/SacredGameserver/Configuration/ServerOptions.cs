@@ -1,0 +1,132 @@
+using System.Net;
+using SacredGameserver.Logging;
+using SacredGameserver.Protocol.Lobby;
+
+namespace SacredGameserver.Configuration;
+
+public enum GameMode
+{
+    FreeGame,
+    PlayerKiller,
+    Campaign,
+    CampaignUnderworld,
+}
+
+public enum SessionLevel
+{
+    Bronze,
+    Silver,
+    Gold,
+    Platinum,
+    Niobium,
+}
+
+/// <summary>How the server checks the data-file checksums players report in their first contact.</summary>
+public enum DataCheckMode
+{
+    /// <summary>Compare with the checksums of the files in <see cref="ServerOptions.GameDirectory"/>.</summary>
+    GameFiles,
+
+    /// <summary>The first player to join defines the reference; later players must match it.</summary>
+    FirstPlayer,
+
+    /// <summary>Accept any data files.</summary>
+    Off,
+}
+
+public sealed class ServerOptions
+{
+    public string SessionName { get; set; } = "Sacred Gameserver";
+    public string Password { get; set; } = "";
+    public int MaxPlayers { get; set; } = 16;
+    public GameMode Mode { get; set; } = GameMode.FreeGame;
+    public SessionLevel Level { get; set; } = SessionLevel.Bronze;
+
+    /// <summary>TCP port players connect to (NETWORK_PORT_TCP).</summary>
+    public int TcpPort { get; set; } = 2006;
+
+    /// <summary>UDP port of the LAN game list (NETWORK_PORT_LISTEN). 0 disables the LAN announcement.</summary>
+    public int LanPort { get; set; } = 2005;
+
+    public IPAddress BindAddress { get; set; } = IPAddress.Any;
+
+    /// <summary>Address announced to players (NETWORK_IP_ADDRESS). Null: the first non-loopback IPv4 address.</summary>
+    public IPAddress? PublicAddress { get; set; }
+
+    /// <summary>Register at a lobby server (NETWORK_INTERNET).</summary>
+    public bool Internet { get; set; }
+    public string LobbyHost { get; set; } = "";
+    public int LobbyPort { get; set; } = 7066;
+    public int LobbyChannel { get; set; }
+
+    /// <summary>Player info shown in the session (NETWORK_PLAYERDATA): 0 none, 1 standard, 2 extended.</summary>
+    public int PlayerData { get; set; } = 1;
+
+    /// <summary>The Sacred installation, for the data-file checksums. Optional.</summary>
+    public string? GameDirectory { get; set; }
+    public DataCheckMode DataCheck { get; set; } = DataCheckMode.FirstPlayer;
+
+    public TimeSpan FirstContactTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    public string? LogFile { get; set; } = "gameserver.log";
+    public LogLevel LogLevel { get; set; } = LogLevel.Info;
+
+    /// <summary>Log every game message (type, sender, size) at debug level.</summary>
+    public bool TraceMessages { get; set; }
+
+    public ServerFlags Flags
+    {
+        get
+        {
+            var flags = ServerFlags.Dedicated | ServerFlags.Preconfigured;
+            if (Password.Length > 0)
+            {
+                flags |= ServerFlags.HasPassword;
+            }
+            flags |= Mode switch
+            {
+                GameMode.PlayerKiller => ServerFlags.PlayerKiller,
+                GameMode.Campaign => ServerFlags.Campaign,
+                GameMode.CampaignUnderworld => ServerFlags.Campaign | ServerFlags.Underworld,
+                _ => ServerFlags.FreeGame,
+            };
+            flags |= Level switch
+            {
+                SessionLevel.Silver => ServerFlags.Silver,
+                SessionLevel.Gold => ServerFlags.Gold,
+                SessionLevel.Platinum => ServerFlags.Platinum,
+                SessionLevel.Niobium => ServerFlags.Niobium,
+                _ => ServerFlags.None,
+            };
+            return flags;
+        }
+    }
+
+    public IEnumerable<string> Validate()
+    {
+        if (MaxPlayers is < 1 or > 16)
+        {
+            yield return "max players must be between 1 and 16";
+        }
+        if (TcpPort is < 1 or > 65535)
+        {
+            yield return "tcp port out of range";
+        }
+        if (LanPort is < 0 or > 65535)
+        {
+            yield return "lan port out of range";
+        }
+        if (Internet && string.IsNullOrWhiteSpace(LobbyHost))
+        {
+            yield return "internet mode needs a lobby host";
+        }
+        if (DataCheck == DataCheckMode.GameFiles && string.IsNullOrWhiteSpace(GameDirectory))
+        {
+            yield return "data check 'files' needs a game directory";
+        }
+        if (SessionName.Length is 0 or > 79)
+        {
+            yield return "session name must have 1 to 79 characters";
+        }
+    }
+}
