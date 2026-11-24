@@ -79,6 +79,10 @@ internal static partial class Program
               --lan-port=<port>          LAN game list port, 0 to disable (2005)
               --bind=<address>           local address to listen on
               --public-address=<ipv4>    address announced to players
+              --internet                 register at a lobby server
+              --lobby-host=<host>        lobby server (NETWORK_LOBBY)
+              --lobby-port=<port>        lobby port (7066)
+              --lobby-channel=<n>        lobby channel, 5 is Open Net
               --game-dir=<path>          Sacred folder, for --data-check=files
               --data-check=<files|first-player|off>
               --log-file=<path>          '' to log to the console only

@@ -57,7 +57,9 @@ public sealed class ServerOptions
     public bool Internet { get; set; }
     public string LobbyHost { get; set; } = "";
     public int LobbyPort { get; set; } = 7066;
-    public int LobbyChannel { get; set; }
+
+    /// <summary>Lobby channel the session is listed in; 5 is "Open Net", where the original registers.</summary>
+    public int LobbyChannel { get; set; } = ServerInfo.OpenNetChannel;
 
     /// <summary>Player info shown in the session (NETWORK_PLAYERDATA): 0 none, 1 standard, 2 extended.</summary>
     public int PlayerData { get; set; } = 1;

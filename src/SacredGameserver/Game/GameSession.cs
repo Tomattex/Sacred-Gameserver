@@ -48,6 +48,12 @@ public sealed partial class GameSession
     /// <summary>Raised on the game task when players join, leave or the session settings change.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised on the game task when a player's first contact was accepted.</summary>
+    public event Action<Player>? PlayerJoined;
+
+    /// <summary>Raised on the game task when an accepted player left.</summary>
+    public event Action<Player>? PlayerLeft;
+
     public string Password { get; private set; }
 
     public int PlayerCount { get; private set; }
@@ -333,7 +339,17 @@ public sealed partial class GameSession
                 ChooseNewHost();
             }
             SendPlayerList();
+            PlayerLeft?.Invoke(player);
             Changed?.Invoke();
+        }
+    }
+
+    public void KickByLobbyId(int lobbyId, string reason)
+    {
+        var player = Players.FirstOrDefault(p => p.LobbyId == lobbyId && p.IsReady);
+        if (player is not null)
+        {
+            Kick(player.Slot, reason.Length > 0 ? reason : "kicked by the lobby");
         }
     }
 

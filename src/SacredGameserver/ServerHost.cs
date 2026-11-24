@@ -4,10 +4,12 @@ using System.Net.Sockets;
 using System.Threading.Channels;
 using SacredGameserver.Configuration;
 using SacredGameserver.Game;
+using SacredGameserver.Lobby;
 using SacredGameserver.Logging;
 using SacredGameserver.Network;
 using SacredGameserver.Protocol;
 using SacredGameserver.Protocol.Lan;
+using SacredGameserver.Protocol.Lobby;
 
 namespace SacredGameserver;
 
@@ -45,8 +47,18 @@ public sealed class ServerHost
             session.Changed += lan.Poke;
         }
 
+        LobbyClient? lobby = null;
+        if (_options.Internet)
+        {
+            lobby = new LobbyClient(_options.LobbyHost, _options.LobbyPort, new LobbyBridge(this, session, publicAddress));
+            session.Changed += lobby.UpdateInfo;
+            session.PlayerJoined += p => lobby.PlayerJoined(p.LobbyId, p.Slot);
+            session.PlayerLeft += p => lobby.PlayerLeft(p.LobbyId, p.Slot);
+        }
+
         net.Start();
         lan?.Start();
+        lobby?.Start();
         Log.Info($"Session '{_options.SessionName}' ({_options.Mode}, {_options.Level}, {_options.MaxPlayers} players) " +
                  $"at {publicAddress}:{_options.TcpPort}");
 
@@ -57,12 +69,45 @@ public sealed class ServerHost
         }
         finally
         {
+            if (lobby is not null)
+            {
+                await lobby.DisposeAsync().ConfigureAwait(false);
+            }
             if (lan is not null)
             {
                 await lan.DisposeAsync().ConfigureAwait(false);
             }
         }
         _ = console;
+    }
+
+    /// <summary>The lobby's view of the session; calls from the lobby's task are posted to the game task.</summary>
+    private sealed class LobbyBridge(ServerHost host, GameSession session, IPAddress lanAddress) : ILobbySession
+    {
+        public ServerInfo CurrentInfo(IPAddress externalAddress) => new(
+            host._options.SessionName,
+            lanAddress,
+            externalAddress,
+            host._options.TcpPort,
+            session.PlayerCount,
+            host._options.MaxPlayers,
+            session.Flags,
+            ProtocolVersion.Check(),
+            host._options.LobbyChannel);
+
+        public void KickByLobbyId(int lobbyId, string reason) => host.Post(() => session.KickByLobbyId(lobbyId, reason));
+
+        public void Announce(string text)
+        {
+            Log.Info($"Important message from the lobby: {text}");
+            host.Post(() => session.BroadcastSystemChat(text));
+        }
+
+        public void LobbyShutdown(string text)
+        {
+            Log.Warning($"The lobby asks to shut down: {text}");
+            host.Post(() => session.BroadcastSystemChat(text.Length > 0 ? text : "The server is shutting down."));
+        }
     }
 
     private void Post(Action action) => _events.Writer.TryWrite(new Command(action));
