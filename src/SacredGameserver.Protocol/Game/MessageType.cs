@@ -13,6 +13,9 @@ public static class MessageType
     /// <summary>Server to client: an error code (u32) answering a request the player may not make.</summary>
     public const ushort Error = 0x009;
 
+    /// <summary>Server to client: the world's date and time of day (508 bytes).</summary>
+    public const ushort Calendar = 0x00B;
+
     /// <summary>Broadcast after 0x040: session settings, 32 bytes.</summary>
     public const ushort SessionSettings = 0x00C;
 
@@ -91,6 +94,7 @@ public static class MessageType
         ChatTeam => "CHAT_TEAM",
         ChatPublic => "CHAT_PUBLIC",
         Error => "ERROR",
+        Calendar => "CALENDAR",
         SessionSettings => "SESSION_SETTINGS",
         FirstContact => "FIRSTCONTACT",
         Welcome => "WELCOME",

@@ -33,22 +33,19 @@ public sealed class DataChecksums
     {
         foreach (var file in FirstContact.DataFiles)
         {
-            if (file.Path is null)
+            if (file.Rule == DataFileRule.FromFirstPlayer)
             {
                 continue;
             }
-            var path = Path.Combine(gameDirectory, file.Path.Replace('\\', Path.DirectorySeparatorChar));
-            path = ResolveCase(path) ?? path;
-            if (!File.Exists(path))
+            byte[]? content = null;
+            if (file.Path is not null)
             {
-                if (!file.Optional)
-                {
-                    throw new FileNotFoundException($"game file {file.Path} not found in {gameDirectory}", path);
-                }
-                _reference[file] = 0xFFFFFFFF;
-                continue;
+                var path = Path.Combine(gameDirectory, file.Path.Replace('\\', Path.DirectorySeparatorChar));
+                path = ResolveCase(path) ?? path;
+                content = File.Exists(path) ? File.ReadAllBytes(path) : null;
             }
-            _reference[file] = MessageChecksum.Compute(File.ReadAllBytes(path));
+            _reference[file] = FirstContact.ChecksumOf(file, content)
+                ?? throw new FileNotFoundException($"game file {file.Path} not found in {gameDirectory}");
         }
         Log.Info($"Data checksums computed from {gameDirectory}");
     }

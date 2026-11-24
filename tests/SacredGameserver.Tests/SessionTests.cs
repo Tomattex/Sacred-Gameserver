@@ -12,6 +12,8 @@ namespace SacredGameserver.Tests;
 /// <summary>Runs the whole server on loopback against a scripted client.</summary>
 public class SessionTests
 {
+    private const int GameCalendarSize = 508;
+
     [Fact]
     public async Task FirstContactIsAnsweredWithWelcomeAndPlayerList()
     {
@@ -21,9 +23,15 @@ public class SessionTests
         await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Seraphim")));
         var messages = await client.ReceiveUntilAsync(MessageType.TimeSync);
 
+        // What the original sends a first player (recorded): welcome, calendar, player list, time sync, 3000 refs.
         var welcome = messages.Single(m => m.Type == MessageType.Welcome);
+        Assert.Equal(0, welcome.Origin);
         Assert.Equal(1, welcome.Body[0] & 1);
         Assert.Equal(1, welcome.Body[1]);
+        Assert.Equal(GameCalendarSize, messages.Single(m => m.Type == MessageType.Calendar).Body.Length);
+        var refs = (await client.ReceiveUntilAsync(MessageType.RequestRefs)).Last();
+        Assert.Equal(3000 * 4, refs.Body.Length);
+        Assert.Equal(0x11, BitConverter.ToInt32(refs.Body));
 
         var list = messages.Single(m => m.Type == MessageType.PlayerList);
         Assert.Equal(834 * 17, list.Body.Length);
@@ -57,8 +65,11 @@ public class SessionTests
         await joiner.ReceiveUntilAsync(MessageType.TimeSync);
 
         await host.SendAsync(GameMessage.Create(MessageType.RequestRefs, BitConverter.GetBytes(100), origin: 0, sender: 1));
+        var initial = (await host.ReceiveUntilAsync(MessageType.RequestRefs)).Last();
+        Assert.Equal(3000 * 4, initial.Body.Length);
         var refs = (await host.ReceiveUntilAsync(MessageType.RequestRefs)).Last();
         Assert.Equal(400, refs.Body.Length);
+        Assert.Equal(0x11 + 3000, BitConverter.ToInt32(refs.Body));
 
         var chat = new byte[0x104];
         Encoding.Unicode.GetBytes("hola", chat.AsSpan(4));
@@ -153,6 +164,8 @@ internal sealed class FakeClient : IAsyncDisposable
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ProtocolVersion.Check());
         body[7] = 1;
         body[8] = 2;
+        // hero level, checked against the session's difficulty bracket
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(FirstContact.HeroOffset), 5);
         Encoding.Unicode.GetBytes(name, body.AsSpan(FirstContact.NameOffset));
         return body;
     }
@@ -165,12 +178,22 @@ internal sealed class FakeClient : IAsyncDisposable
             CustomData.Create(CustomData.GameModule, 0, packed), cts.Token);
     }
 
+    private readonly Queue<GameMessage> _pending = new();
+
     public async Task<List<GameMessage>> ReceiveUntilAsync(ushort type)
     {
         using var cts = new CancellationTokenSource(Timeout);
         var seen = new List<GameMessage>();
         while (true)
         {
+            while (_pending.TryDequeue(out var m))
+            {
+                seen.Add(m);
+                if (m.Type == type)
+                {
+                    return seen;
+                }
+            }
             var frame = await _stream.ReadAsync(cts.Token) ?? throw new EndOfStreamException();
             if (frame.Header.Type != TinCatMessageType.CustomData)
             {
@@ -182,12 +205,36 @@ internal sealed class FakeClient : IAsyncDisposable
             foreach (var m in GameMessage.Split(block))
             {
                 Assert.True(m.ChecksumValid);
-                seen.Add(m);
-                if (m.Type == type)
+                _pending.Enqueue(m);
+            }
+        }
+    }
+
+    /// <summary>Collects every game message that arrives within <paramref name="duration"/>.</summary>
+    public async Task<List<GameMessage>> ReceiveForAsync(TimeSpan duration)
+    {
+        using var cts = new CancellationTokenSource(duration);
+        var seen = new List<GameMessage>();
+        try
+        {
+            while (true)
+            {
+                var frame = await _stream.ReadAsync(cts.Token);
+                if (frame is null)
                 {
                     return seen;
                 }
+                if (frame.Header.Type == TinCatMessageType.CustomData &&
+                    CustomData.TryRead(frame.Body, out _, out _, out var data) &&
+                    MessagePacking.TryUnpack(data.Span, out var block, out _))
+                {
+                    seen.AddRange(GameMessage.Split(block));
+                }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return seen;
         }
     }
 

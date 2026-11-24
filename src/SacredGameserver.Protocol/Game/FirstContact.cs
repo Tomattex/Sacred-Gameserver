@@ -3,12 +3,30 @@ using System.Text;
 
 namespace SacredGameserver.Protocol.Game;
 
+/// <summary>How the checksum of a <see cref="DataFile"/> is formed (gameserver.exe 0x493EA0).</summary>
+public enum DataFileRule
+{
+    /// <summary>The whole file.</summary>
+    Whole,
+
+    /// <summary>The whole file; 0xFFFFFFFF if it is missing.</summary>
+    Optional,
+
+    /// <summary>Always 0: the original's presence check after the table zeroes this entry.</summary>
+    Zero,
+
+    /// <summary>The first <c>count * 224</c> bytes, <c>count</c> being the file's first u32 (wpmod.bin).</summary>
+    CountedRecords,
+
+    /// <summary>Not computed by the server; the first player's value is the reference.</summary>
+    FromFirstPlayer,
+}
+
 /// <summary>A data file whose checksum players report in their first contact.</summary>
-/// <param name="Path">Relative to the game folder; null where the file is not identified yet.</param>
+/// <param name="Path">Relative to the game folder; null where the entry is not a file.</param>
 /// <param name="Offset">Offset of the checksum in the first contact body.</param>
 /// <param name="MismatchBit">Bit of the file in the mismatch mask of <see cref="MessageType.Refused"/>.</param>
-/// <param name="Optional">A missing file has the checksum 0xFFFFFFFF instead of failing the start.</param>
-public sealed record DataFile(string? Path, int Offset, uint MismatchBit, bool Optional = false);
+public sealed record DataFile(string? Path, int Offset, uint MismatchBit, DataFileRule Rule = DataFileRule.Whole);
 
 /// <summary>
 /// Body of <see cref="MessageType.FirstContact"/> (handled by gameserver.exe 0x4EB0A0):
@@ -38,14 +56,27 @@ public sealed class FirstContact
         new(@"Pak\Creature.pak", 0x0E, 1u << 0),
         new(@"Pak\Weapon.pak", 0x12, 1u << 1),
         new(@"Pak\Items.pak", 0x36, 1u << 2),
-        .. Enumerable.Range(0, 16).Select(i => new DataFile($@"Pak\Items{i:D2}.pak", 0x3A + i * 4, 1u << (3 + i), Optional: true)),
+        .. Enumerable.Range(0, 16).Select(i => new DataFile($@"Pak\Items{i:D2}.pak", 0x3A + i * 4, 1u << (3 + i),
+            i == 13 ? DataFileRule.Zero : DataFileRule.Optional)),
         new(@"Bin\Balance.bin", 0x16, 1u << 19),
-        new(null, 0x1A, 1u << 20),
+        new(@"Bin\wpmod.bin", 0x1A, 1u << 20, DataFileRule.CountedRecords),
         new(@"Bin\World.bin", 0x1E, 1u << 21),
         new(@"Bin\World2.bin", 0x22, 1u << 22),
         new(@"Bin\Wea.bin", 0x26, 1u << 23),
-        new(null, 0x2A, 1u << 24),
+        new(null, 0x2A, 1u << 24, DataFileRule.FromFirstPlayer),
     ];
+
+    /// <summary>The checksum a data file has under its rule; null if a required file is missing.</summary>
+    public static uint? ChecksumOf(DataFile file, byte[]? content) => file.Rule switch
+    {
+        DataFileRule.Zero => 0,
+        DataFileRule.Optional => content is null ? 0xFFFFFFFF : MessageChecksum.Compute(content),
+        DataFileRule.Whole => content is null ? null : MessageChecksum.Compute(content),
+        DataFileRule.CountedRecords when content is { Length: >= 4 } =>
+            MessageChecksum.Compute(content.AsSpan(0, (int)Math.Min(content.Length,
+                (long)BinaryPrimitives.ReadUInt32LittleEndian(content) * 224))),
+        _ => null,
+    };
 
     private FirstContact(byte[] body)
     {

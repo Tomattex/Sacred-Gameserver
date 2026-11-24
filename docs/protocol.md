@@ -4,6 +4,10 @@ What this server implements, as reverse engineered from the vanilla `gameserver.
 image base `0x400000`) and `tincat2.dll` (timestamp `0x422E05A2`, build 28). Addresses refer to those files. All
 integers are little-endian.
 
+The join sequence below was checked against a running original: `tests/SacredGameserver.Tests/VanillaTests.cs`
+sends it a first contact built by this code and records the answer (set `SACREDGS_VANILLA=<ip:port>` and
+`SACREDGS_VANILLA_DIR=<its folder>`).
+
 ## Layers
 
 ```
@@ -68,7 +72,7 @@ Header (16 bytes, built by `0x4EA540`):
 
 | Offset | Type | Field |
 |---|---|---|
-| +0x00 | u32 | bits 0..21 total length; bits 22..26 sender slot (client to server; must match the connection's slot); bits 27..31 origin (1..16 a player, `0x11` the server; server to client) |
+| +0x00 | u32 | bits 0..21 total length; bits 22..26 sender slot (client to server; must match the connection's slot); bits 27..31 origin (server to client: 1..16 the player a relayed message comes from, 0 for the server's own answers, `0x11` for some server broadcasts) |
 | +0x04 | u32 | checksum of the whole message with +0x04 and +0x08 zeroed |
 | +0x08 | u16 | sequence number, per connection and direction; stamped when the block is flushed, not covered by the checksum |
 | +0x0A | u32 | `"LH20"` |
@@ -94,22 +98,31 @@ type falls into a handler that only logs the message.
    | +0x009 | u8 nonzero: skip the level requirement |
    | +0x00E.. | u32 checksums of the data files, see below |
    | +0x08A | wchar[128] player name |
-   | +0x18A | 556 bytes hero summary |
+   | +0x18A | 556 bytes hero summary, starting with the hero's level (u32) |
 
-   Data file checksums (the checksum function over the whole file, `0x493EA0`) and their bit in the mismatch mask:
+   Data file checksums (`0x493EA0`) and their bit in the mismatch mask:
    `Pak\Creature.pak` +0x0E bit 0, `Pak\Weapon.pak` +0x12 bit 1, `Pak\Items.pak` +0x36 bit 2,
    `Pak\Items00..15.pak` +0x3A..+0x76 bits 3..18 (missing files count as `0xFFFFFFFF`), `Bin\Balance.bin` +0x16
-   bit 19, unknown +0x1A bit 20, `Bin\World.bin` +0x1E bit 21, `Bin\World2.bin` +0x22 bit 22, `Bin\Wea.bin`
-   +0x26 bit 23, unknown +0x2A bit 24 (taken from the first player).
-3. Refusal: `0x03F {u32 reason, u32 mismatch mask}` and the connection is closed. Reasons: 1 version, 2 the lobby
+   bit 19, `Bin\wpmod.bin` +0x1A bit 20, `Bin\World.bin` +0x1E bit 21, `Bin\World2.bin` +0x22 bit 22,
+   `Bin\Wea.bin` +0x26 bit 23, unknown +0x2A bit 24 (taken from the first player). Each is the checksum function
+   over the whole file, except: `wpmod.bin` covers its first `count * 224` bytes, `count` being its first u32;
+   `Items13.pak` is always 0, because the presence check at the end of the table builder zeroes that entry.
+3. Level requirement (`0x4EE080`), unless +0x009 is set: the hero's level must be at least 1 and inside the
+   bracket of the session's difficulty. The bracket limits are loaded at run time and are not known yet; this
+   server doesn't check them.
+4. Refusal: `0x03F {u32 reason, u32 mismatch mask}` and the connection is closed. Reasons: 1 version, 2 the lobby
    id is already in the session, 3 level requirements, 6 data files.
-4. Acceptance: `0x011 {u8 flags, u8 slot, u8 0, u8 0, u16 0}`. Flags: 0x01 host, 0x02 session starting, 0x04 the
+5. Acceptance: `0x011 {u8 flags, u8 slot, u8 0, u8 0, u16 0}`. Flags: 0x01 host, 0x02 session starting, 0x04 the
    session is running (the host is in the world), 0x08 the lobby verified the player.
-5. Without a session password the server sends the player list. With one, the client sends `0x012` (the password,
+6. Without a session password the server sends the player list. With one, the client sends `0x012` (the password,
    UTF-16) and gets `0x014` (accepted, then the player list) or `0x013` (wrong; after 3 to 10 tries the player is
    kicked). A host of a session without password may set one with `0x012`.
-6. Time sync: the server sends `0x043 {u32 0, u32 server time, u32 now, u32 last round trip}`; a client's `0x043`
-   is answered with `0x044 {its two dwords, u32 server time}`; the round trip is measured from `0x044`.
+7. Time sync: the server sends `0x043 {u32 0, u32 server time, u32 server time, u32 last round trip}`; a client's
+   `0x043` is answered with `0x044 {its two dwords, u32 server time}`; the round trip is measured from `0x044`.
+   The host also gets 3000 object refs (`0x153`) right away.
+
+Recorded from the original for a first player (no password): `0x011`, `0x01B`, `0x043`, `0x153` (3000 refs), and
+at some point `0x00B`.
 7. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
    the session flag 0x10000 (starting).
 8. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
@@ -123,7 +136,7 @@ is the session: +0x00 u32 the server's public IPv4, +0x16 wchar[128] session nam
 
 | Offset | Field |
 |---|---|
-| +0x000 | u32 connection id |
+| +0x000 | u32 the player's IPv4 address, host byte order |
 | +0x004 | u8 hero class (7, the Vampiress' bat form, is shown as 6) |
 | +0x005 | u8 (first contact +0x006) |
 | +0x006 | u8 in the world |
@@ -176,6 +189,9 @@ OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server se
 ### Other messages
 
 - `0x009 {u32 code}`: error answer, e.g. 0x64 for a kick request from a non-host.
+- `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
+  u16 minute, u16 second}`, the rest zero. Measured on the original: it starts at 08:00 of 14.02.1370 and runs 24
+  times faster than real time. Sent unprompted from time to time.
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 slot}`: a player left.

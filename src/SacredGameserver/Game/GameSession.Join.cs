@@ -13,6 +13,8 @@ public sealed partial class GameSession
     private const byte WelcomeStarting = 0x02;
     private const byte WelcomeRunning = 0x04;
 
+    private const int HostRefs = 3000;
+
     // Player list record (0x4D3030): 17 records of 834 bytes, record 0 describes the session.
     private const int ListRecordSize = 834;
     private const int ListSize = ListRecordSize * 17;
@@ -87,12 +89,18 @@ public sealed partial class GameSession
         Send(player, MessageType.Welcome, welcome);
         Log.Info($"Player {player} approved");
 
+        SendCalendar(player);
         if (player.PasswordAccepted)
         {
             SendPlayerList();
         }
         StartTimeSync(player);
-        if (Running)
+        if (player.IsHost)
+        {
+            // Observed on the original: the host gets refs to build the world right away (0x4EBFE7).
+            GrantRefs(player, HostRefs);
+        }
+        else if (Running)
         {
             // Joining a running session: refs to create objects right away (0x4EC087).
             GrantRefs(player, JoinerRefs);
@@ -191,7 +199,8 @@ public sealed partial class GameSession
                 continue;
             }
             var r = list.AsSpan(slot * ListRecordSize, ListRecordSize);
-            BinaryPrimitives.WriteUInt32LittleEndian(r, p.ConnectionId);
+            BinaryPrimitives.WriteUInt32LittleEndian(r,
+                BinaryPrimitives.ReadUInt32BigEndian(p.EndPoint.Address.MapToIPv4().GetAddressBytes()));
             r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
             r[0x05] = p.Unknown6;
             r[0x06] = (byte)(p.State == PlayerState.InGame ? 1 : 0);

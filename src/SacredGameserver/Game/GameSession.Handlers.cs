@@ -306,14 +306,36 @@ public sealed partial class GameSession
         }
     }
 
-    /// <summary>0x041 (queued for every approved player): the first time sync request, 0x043.</summary>
+    /// <summary>
+    /// 0x041 (queued for every approved player): the first time sync request, 0x043 {0, server time, server time,
+    /// last round trip}; the original fills both time fields from its clock.
+    /// </summary>
     private void StartTimeSync(Player player)
     {
         Span<byte> body = stackalloc byte[16];
-        BinaryPrimitives.WriteUInt32LittleEndian(body[4..], Now);
-        BinaryPrimitives.WriteUInt32LittleEndian(body[8..], (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var now = Now;
+        BinaryPrimitives.WriteUInt32LittleEndian(body[4..], now);
+        BinaryPrimitives.WriteUInt32LittleEndian(body[8..], now);
         BinaryPrimitives.WriteInt32LittleEndian(body[12..], player.RoundTrip);
         Send(player, MessageType.TimeSync, body);
+    }
+
+    private static readonly TimeSpan CalendarInterval = TimeSpan.FromSeconds(60);
+    private long _lastCalendar;
+
+    private void SendCalendar(Player player) => Send(player, MessageType.Calendar, _calendar.ToMessageBody(), origin: 0);
+
+    private void BroadcastCalendarIfDue()
+    {
+        if (Ticks - _lastCalendar < CalendarInterval.TotalMilliseconds)
+        {
+            return;
+        }
+        _lastCalendar = Ticks;
+        foreach (var p in Players.Where(p => p.IsReady))
+        {
+            SendCalendar(p);
+        }
     }
 
     /// <summary>0x043 from a client: answered with 0x044 {its two dwords, server time}.</summary>

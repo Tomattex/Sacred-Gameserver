@@ -33,6 +33,7 @@ public sealed partial class GameSession
     private readonly Dictionary<uint, Player> _byConnection = [];
     private readonly ObjectRefs _refs = new();
     private readonly WorldCache _world = new();
+    private readonly GameCalendar _calendar = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly ushort _versionCheck;
     private uint _lastTrigger;
@@ -241,7 +242,8 @@ public sealed partial class GameSession
         player.OutboxBytes += message.Length;
     }
 
-    private void Send(Player player, ushort type, ReadOnlySpan<byte> body, int origin = GameMessage.ServerOrigin) =>
+    /// <summary>Messages the server addresses to one player carry origin 0, as the original's do.</summary>
+    private void Send(Player player, ushort type, ReadOnlySpan<byte> body, int origin = 0) =>
         Send(player, GameMessage.Create(type, body, origin));
 
     /// <summary>Sends to every player that passes <paramref name="filter"/>, except the origin.</summary>
@@ -287,6 +289,7 @@ public sealed partial class GameSession
 
     private void CheckTimeouts()
     {
+        BroadcastCalendarIfDue();
         var now = Ticks;
         foreach (var p in Players.ToList())
         {
