@@ -56,8 +56,9 @@ public sealed class ServerHost
         {
             lobby = new LobbyClient(_options.LobbyHost, _options.LobbyPort, new LobbyBridge(this, session, publicAddress));
             session.Changed += lobby.UpdateInfo;
-            session.PlayerJoined += p => lobby.PlayerJoined(p.LobbyId, p.Slot);
-            session.PlayerLeft += p => lobby.PlayerLeft(p.LobbyId, p.Slot);
+            session.PlayerJoined += p => lobby.PlayerJoined(p.LobbyId, p.HeroSlot);
+            session.PlayerLeft += p => lobby.PlayerLeft(p.LobbyId, p.HeroSlot);
+            session.AtLobby = () => lobby.LoggedIn;
         }
 
         net.Start();

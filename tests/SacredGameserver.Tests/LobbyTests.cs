@@ -60,7 +60,10 @@ public class LobbyTests
         await using var client = await FakeClient.ConnectAsync(server.Port);
         var body = FakeClient.FirstContactBody("Lobbyist");
         BinaryPrimitives.WriteInt32LittleEndian(body, 1234);
+        body[6] = 3;
         await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));
+        var welcome = (await client.ReceiveUntilAsync(MessageType.Welcome)).Last();
+        Assert.Equal(0x08, welcome.Body[0] & 0x08);
 
         do
         {
@@ -69,7 +72,8 @@ public class LobbyTests
         while (type != LobbyMessageType.UserJoinedServer);
         var joined = data.AsSpan(LobbyMessage.HeaderSize);
         Assert.Equal(1234, BinaryPrimitives.ReadInt32LittleEndian(joined));
-        Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(joined[4..]));
+        // The block is the hero's save slot, not the player's slot.
+        Assert.Equal(3, BinaryPrimitives.ReadUInt16LittleEndian(joined[4..]));
         listener.Stop();
     }
 

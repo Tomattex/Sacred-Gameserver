@@ -178,6 +178,9 @@ public static class ConfigLoader
                     _ => throw new ConfigException($"{key}: expected files, first-player or off"),
                 };
                 break;
+            case "insecure":
+                o.Insecure = Bool(key, value);
+                break;
             case "first-contact-timeout":
                 o.FirstContactTimeout = TimeSpan.FromSeconds(Int(key, value));
                 break;

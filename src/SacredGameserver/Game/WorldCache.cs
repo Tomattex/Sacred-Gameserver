@@ -30,6 +30,7 @@ public sealed class WorldCache
     // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed, 0x10000000
     // belongs to its sector (spawned there).
     public const uint Ethereal = 0x2;
+    public const uint Destroyed = 0x10;
     public const uint SectorBound = 0x10000000;
 
     private readonly Dictionary<int, Entry> _objects = [];
@@ -69,6 +70,7 @@ public sealed class WorldCache
             entry.Owner = owner;
             entry.UpdateType = type;
             entry.UpdateBody = body.ToArray();
+            entry.TypeOverride = null;
         }
         return type;
     }
@@ -136,6 +138,37 @@ public sealed class WorldCache
     public (uint Flags, int Sector) FlagsAndSector(int reference) =>
         _objects.TryGetValue(reference, out var e) && e.Header is { } h ? (h.Flags, (int)h.Sector) : (0, 0);
 
+    /// <summary>The object's type (object +0x10, data +8), null for an object without a header.</summary>
+    public uint? TypeOf(int reference) =>
+        _objects.TryGetValue(reference, out var e) ? e.TypeOverride ?? e.Header?.Type : null;
+
+    /// <summary>The type the object was created with (creature +0x3B0).</summary>
+    public uint? CreatedType(int reference) =>
+        _objects.TryGetValue(reference, out var e) ? DataType(e.CreateType, e.CreateBody) : null;
+
+    /// <summary>
+    /// The type in a create or update message's object data (data +8), which is what the server's copy takes; the
+    /// message's own type field when the data has no header.
+    /// </summary>
+    public static uint? DataType(ushort messageType, ReadOnlySpan<byte> body)
+    {
+        var offset = HasPosition(messageType) ? PositionHeaderSize : 8;
+        if (body.Length >= offset + 12 && BinaryPrimitives.ReadUInt32LittleEndian(body[offset..]) == DataMagic)
+        {
+            return BinaryPrimitives.ReadUInt32LittleEndian(body[(offset + 8)..]);
+        }
+        return body.Length >= 8 ? BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) : null;
+    }
+
+    /// <summary>0x1D2 changes a creature's type in the server's copy (0x44D2E0) until its owner sends it again.</summary>
+    public void SetType(int reference, uint type)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.TypeOverride = type;
+        }
+    }
+
     /// <summary>The objects in the world in <paramref name="sector"/>, ethereal ones left out, by ref.</summary>
     public IEnumerable<int> InSector(int sector) => _objects
         .Where(o => o.Value.Header is { } h && h.Sector == sector && (h.Flags & Ethereal) == 0)
@@ -191,6 +224,8 @@ public sealed class WorldCache
 
         /// <summary>Bit n-1: player n has the object.</summary>
         public ushort Known { get; set; }
+
+        public uint? TypeOverride { get; set; }
 
         private ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;

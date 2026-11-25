@@ -37,6 +37,7 @@ public sealed partial class GameSession
     private readonly ServerOptions _options;
     private readonly TinCatServer _net;
     private readonly DataChecksums _checksums;
+    private readonly LevelBrackets _brackets;
     private readonly Player?[] _slots = new Player?[17];
     private readonly Dictionary<uint, Player> _byConnection = [];
     private readonly ObjectRefs _refs = new();
@@ -51,6 +52,7 @@ public sealed partial class GameSession
         _options = options;
         _net = net;
         _checksums = checksums;
+        _brackets = LevelBrackets.Load(options.GameDirectory);
         _versionCheck = ProtocolVersion.Check();
         Password = options.Password;
     }
@@ -72,6 +74,9 @@ public sealed partial class GameSession
     public int PlayerCount { get; private set; }
 
     public IPAddress? PublicAddress { get; set; }
+
+    /// <summary>Whether the server is registered at a lobby; read on the game task.</summary>
+    public Func<bool> AtLobby { get; set; } = () => false;
 
     /// <summary>Server time in milliseconds, the time base of the time sync messages.</summary>
     private uint Now => (uint)_clock.ElapsedMilliseconds;
@@ -265,12 +270,16 @@ public sealed partial class GameSession
         Send(player, GameMessage.Create(type, body, origin));
 
     /// <summary>Sends to every player that passes <paramref name="filter"/>, except the origin.</summary>
-    private void Broadcast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool>? filter = null)
+    private void Broadcast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool>? filter = null) =>
+        Multicast(type, body, origin, p => p.Slot != origin && (filter is null || filter(p)));
+
+    /// <summary>Sends to every player that passes <paramref name="filter"/>, the origin's player included.</summary>
+    private void Multicast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool> filter)
     {
         var message = GameMessage.Create(type, body, origin);
         foreach (var p in Players)
         {
-            if (p.Slot != origin && p.IsReady && (filter is null || filter(p)))
+            if (p.IsReady && filter(p))
             {
                 Send(p, (byte[])message.Clone());
             }
@@ -350,8 +359,11 @@ public sealed partial class GameSession
         Disconnected = 9,
     }
 
-    /// <summary>Frees the player's slot; a player still in the game leaves it first.</summary>
-    private void RemovePlayer(Player player, string reason, bool notifyConnection)
+    /// <summary>
+    /// Frees the player's slot; a player still in the game leaves it first, the others told
+    /// <paramref name="leaveReason"/> (by default: kicked if the server closes the connection, else connection lost).
+    /// </summary>
+    private void RemovePlayer(Player player, string reason, bool notifyConnection, int? leaveReason = null)
     {
         if (_slots[player.Slot] != player)
         {
@@ -367,7 +379,7 @@ public sealed partial class GameSession
         Log.Info($"Player {player} left: {reason}");
         if (player.IsReady)
         {
-            Leave(player, (int)(notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected), requested: false);
+            Leave(player, leaveReason ?? (int)(notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected), requested: false);
         }
         if (player.State == PlayerState.Leaving)
         {

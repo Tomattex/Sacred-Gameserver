@@ -68,6 +68,9 @@ public sealed class ServerOptions
     public string? GameDirectory { get; set; }
     public DataCheckMode DataCheck { get; set; } = DataCheckMode.FirstPlayer;
 
+    /// <summary>Skip the cheat checks: players may join with any hero and send any item data.</summary>
+    public bool Insecure { get; set; }
+
     public TimeSpan FirstContactTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public string? LogFile { get; set; } = "gameserver.log";

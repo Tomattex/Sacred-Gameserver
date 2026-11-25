@@ -44,6 +44,25 @@ public class SessionTests
     }
 
     [Fact]
+    public async Task LanPlayersMayShareLobbyIdZero()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        async Task<FakeClient> JoinAsync(string name)
+        {
+            var client = await FakeClient.ConnectAsync(server.Port);
+            var body = FakeClient.FirstContactBody(name);
+            BinaryPrimitives.WriteInt32LittleEndian(body, 0);
+            await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));
+            var answer = await client.ReceiveUntilAsync(MessageType.Welcome, MessageType.Refused);
+            Assert.Equal(MessageType.Welcome, answer[^1].Type);
+            Assert.Equal(0, answer[^1].Body[0] & 0x08);
+            return client;
+        }
+        await using var first = await JoinAsync("First");
+        await using var second = await JoinAsync("Second");
+    }
+
+    [Fact]
     public async Task WrongVersionIsRefused()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());
@@ -184,7 +203,8 @@ internal sealed class FakeClient : IAsyncDisposable
 
     private readonly Queue<GameMessage> _pending = new();
 
-    public async Task<List<GameMessage>> ReceiveUntilAsync(ushort type)
+    /// <summary>Collects messages up to and including the first of one of <paramref name="types"/>.</summary>
+    public async Task<List<GameMessage>> ReceiveUntilAsync(params ushort[] types)
     {
         using var cts = new CancellationTokenSource(Timeout);
         var seen = new List<GameMessage>();
@@ -193,7 +213,7 @@ internal sealed class FakeClient : IAsyncDisposable
             while (_pending.TryDequeue(out var m))
             {
                 seen.Add(m);
-                if (m.Type == type)
+                if (types.Contains(m.Type))
                 {
                     return seen;
                 }

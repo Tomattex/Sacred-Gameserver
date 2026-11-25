@@ -8,10 +8,11 @@ namespace SacredGameserver.Game;
 public sealed partial class GameSession
 {
     // Welcome flags (0x4EB8E9..0x4EBDA3): 0x01 host, 0x02 session starting, 0x04 the session is running
-    // (the host is in the world), 0x08 the lobby verified the player.
+    // (the host is in the world), 0x08 the server is registered at a lobby.
     private const byte WelcomeHost = 0x01;
     private const byte WelcomeStarting = 0x02;
     private const byte WelcomeRunning = 0x04;
+    private const byte WelcomeLobby = 0x08;
 
     private const int HostRefs = 3000;
 
@@ -43,10 +44,18 @@ public sealed partial class GameSession
             Refuse(player, RefuseReason.Version, 0);
             return;
         }
-        if (contact.LobbyId != -1 && Players.Any(p => p != player && p.IsReady && p.LobbyId == contact.LobbyId))
+        // Only checked while registered at a lobby (0x4EB45F): on a LAN every client sends lobby id 0.
+        if (AtLobby() && contact.LobbyId != -1 && Players.Any(p => p != player && p.IsReady && p.LobbyId == contact.LobbyId))
         {
             Log.Info($"{player} refused: lobby id {contact.LobbyId} is already in the session");
             Refuse(player, RefuseReason.LobbyIdInUse, 0);
+            return;
+        }
+        if (!MeetsLevelRequirements(contact))
+        {
+            Log.Info($"{player} refused: level {contact.HeroLevel} does not match the level requirements" +
+                (contact.Hardcore && contact.HeroDied ? " (a dead hardcore hero)" : ""));
+            Refuse(player, RefuseReason.LevelRequirements, 0);
             return;
         }
         var mismatch = _checksums.Check(contact);
@@ -62,7 +71,7 @@ public sealed partial class GameSession
         player.LobbyId = contact.LobbyId;
         player.DataFlow = contact.DataFlow;
         player.HeroClass = contact.HeroClass;
-        player.Unknown6 = contact.Unknown6;
+        player.HeroSlot = contact.HeroSlot;
         player.Hero = contact.Hero.ToArray();
         player.State = PlayerState.Approved;
         player.PasswordAccepted = Password.Length == 0;
@@ -82,6 +91,12 @@ public sealed partial class GameSession
         else if (Starting)
         {
             flags |= WelcomeStarting;
+        }
+        if (AtLobby())
+        {
+            // Set whenever the server is registered at a lobby (0x4EB927); the client then treats the session as
+            // one of the lobby's.
+            flags |= WelcomeLobby;
         }
         Span<byte> welcome = stackalloc byte[6];
         welcome[0] = flags;
@@ -167,17 +182,20 @@ public sealed partial class GameSession
     private const int MaxPasswordTries = 5;
 
     /// <summary>
-    /// 0x01B to everyone who passed the password (0x4D3030). Sent only when it changed, except to
-    /// <paramref name="force"/>, which always gets it.
+    /// 0x01B to everyone who passed the password (0x4D3030), when it changed; <paramref name="leaver"/>, a player
+    /// that has left the game but is still connected, gets it as well.
     /// </summary>
-    private void SendPlayerList(Player? force = null)
+    private void SendPlayerList(Player? leaver = null)
     {
         var list = BuildPlayerList();
-        var changed = !list.AsSpan().SequenceEqual(_lastPlayerList);
+        if (list.AsSpan().SequenceEqual(_lastPlayerList))
+        {
+            return;
+        }
         _lastPlayerList = list;
         foreach (var p in Players)
         {
-            if (p.IsReady && p.PasswordAccepted && (changed || p == force))
+            if ((p.IsReady || p == leaver) && p.PasswordAccepted)
             {
                 Send(p, MessageType.PlayerList, list);
             }
@@ -205,7 +223,7 @@ public sealed partial class GameSession
             BinaryPrimitives.WriteUInt32LittleEndian(r,
                 BinaryPrimitives.ReadUInt32BigEndian(p.EndPoint.Address.MapToIPv4().GetAddressBytes()));
             r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
-            r[0x05] = p.Unknown6;
+            r[0x05] = p.HeroSlot;
             r[0x06] = (byte)(p.HeroInWorld && p.State != PlayerState.Leaving ? 1 : 0);
             r[0x07] = (byte)(p.IsHost ? 1 : 0);
             BinaryPrimitives.WriteUInt32LittleEndian(r[0x0C..], p.DataFlow);

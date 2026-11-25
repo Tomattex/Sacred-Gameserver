@@ -25,6 +25,10 @@ public sealed partial class GameSession
 
     private const int ChatBodySize = 0x104;
 
+    private const ushort InventoryUpload = 0x122;
+    private const ushort InventoryFlags = 0x123;
+    private const ushort FreeRefs = 0x197;
+
     /// <summary>
     /// Types gameserver.exe has a handler for (its dispatch table at 0x4CC6E0). Those not implemented here are
     /// relayed to the other players, which is what most of those handlers end with; the original ignores every
@@ -123,7 +127,17 @@ public sealed partial class GameSession
                 OnWorldStateRequest(player);
                 return;
             case MessageType.Kill when body.Length >= 12:
-                OnKill(player, body);
+                OnKill(player, message);
+                return;
+            case ChangeType when body.Length >= 8:
+                _world.SetType(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[4..]));
+                break;
+            case HuntLists.SetCreatures or HuntLists.SetItems or HuntLists.SetOther:
+                _hunt.Set(message.Type, body);
+                break;
+            case InventoryUpload or InventoryFlags or FreeRefs:
+                // The original keeps a player's inventory to itself (0x4C5D3E, 0x4C5DF0) and only checks the free
+                // ref list (0x4C82C9); none of them goes to the other players.
                 return;
         }
 
@@ -139,6 +153,7 @@ public sealed partial class GameSession
         }
         if (VanillaHandled.Contains(message.Type))
         {
+            // Every other handler ends by passing the message on to the players in the world.
             player.LastActivity = Ticks;
             player.IdleWarned = false;
             Broadcast(message.Type, body, OriginOf(player, message), p => p.State == PlayerState.InGame && p != player);
@@ -167,6 +182,10 @@ public sealed partial class GameSession
     {
         var body = message.Body;
         if (body.Length < 4)
+        {
+            return;
+        }
+        if (!CheckHeroType(message.Type, body))
         {
             return;
         }
@@ -233,13 +252,17 @@ public sealed partial class GameSession
 
     /// <summary>
     /// 0x150 / 0x01C {u32 reason}: the player leaves the game (0x4CA4F9). A client that sends 0x150 waits for its own
-    /// 0x150 back (and gets the player list after it), then closes the connection itself; 0x01C is closed by the
-    /// server, and the others are told without the leaver.
+    /// 0x150 back (and gets the player list after it if that changed), then closes the connection itself; 0x01C is
+    /// closed by the server, and the others are told without the leaver.
     /// </summary>
     private void OnLeaveRequest(Player player, GameMessage message)
     {
         var reason = message.Body.Length >= 4 ? BinaryPrimitives.ReadInt32LittleEndian(message.Body) : 0;
         Log.Info($"{player} leaves the game (reason {reason})");
+        if (reason == CheatReason)
+        {
+            OnCheatReported(player);
+        }
         if (message.Type == MessageType.LeaveAndClose)
         {
             Leave(player, reason, requested: false);
@@ -247,8 +270,7 @@ public sealed partial class GameSession
             return;
         }
         Leave(player, reason, requested: true);
-        SendPlayerList();
-        Send(player, MessageType.PlayerList, _lastPlayerList);
+        SendPlayerList(leaver: player);
         Changed?.Invoke();
     }
 

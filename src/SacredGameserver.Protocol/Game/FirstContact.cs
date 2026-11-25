@@ -33,13 +33,14 @@ public sealed record DataFile(string? Path, int Offset, uint MismatchBit, DataFi
 /// <code>
 /// +0x000 i32       lobby id of the player (-1 without lobby)
 /// +0x004 u16       version check (<see cref="ProtocolVersion.Check"/>)
-/// +0x006 u8        unknown, shown in the player list
+/// +0x006 u8        the hero's save slot 1..8, its character block at the lobby; in the player list
 /// +0x007 u8        hero class
 /// +0x008 u8        data flow setting: 1 MODEM/ISDN, 2 LAN
 /// +0x009 u8        nonzero: skip the level requirement check
 /// +0x00E u32[...]  data file checksums, see <see cref="DataFiles"/>
 /// +0x08A wchar[128] player name
-/// +0x18A u8[556]   hero summary (class, level, ...), copied into the player list
+/// +0x18A u8[556]   hero summary, copied into the player list: +0x00 u32 level, +0x04 u32 class, +0x08 name,
+///                  +0xF3 u8 hardcore, +0xF9 u8 deaths (capped at 255), ...
 /// </code>
 /// </summary>
 public sealed class FirstContact
@@ -86,13 +87,16 @@ public sealed class FirstContact
     public byte[] Body { get; }
     public int LobbyId => BinaryPrimitives.ReadInt32LittleEndian(Body);
     public ushort VersionCheck => BinaryPrimitives.ReadUInt16LittleEndian(Body.AsSpan(4));
-    public byte Unknown6 => Body[6];
+    public byte HeroSlot => Body[6];
 
     /// <summary>Hero class (1..9 as the object type); shown in the player list.</summary>
     public byte HeroClass => Body[7];
     public byte DataFlow => Body[8];
     public bool SkipLevelCheck => Body[9] != 0;
     public ReadOnlySpan<byte> Hero => Body.AsSpan(HeroOffset, HeroBytes);
+    public uint HeroLevel => BinaryPrimitives.ReadUInt32LittleEndian(Body.AsSpan(HeroOffset));
+    public bool Hardcore => Body[HeroOffset + 0xF3] != 0;
+    public bool HeroDied => Body[HeroOffset + 0xF9] != 0;
 
     public string Name
     {

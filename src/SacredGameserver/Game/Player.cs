@@ -38,7 +38,7 @@ public sealed class Player
     public string Name { get; set; } = "";
     public byte DataFlow { get; set; }
     public byte HeroClass { get; set; }
-    public byte Unknown6 { get; set; }
+    public byte HeroSlot { get; set; }
     public bool IsHost { get; set; }
     public bool PasswordAccepted { get; set; }
     public byte[] Hero { get; set; } = [];
@@ -53,6 +53,9 @@ public sealed class Player
     public long LastActivity { get; set; }
 
     public bool IdleWarned { get; set; }
+
+    /// <summary>The player's client reported a cheat (player +0x78).</summary>
+    public bool CheatReported { get; set; }
 
     public int PasswordTries { get; set; }
 

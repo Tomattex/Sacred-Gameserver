@@ -18,6 +18,9 @@ Early. What works:
 - Objects: the last create and update of every object are kept; creates go to the players that don't have the
   object, updates to those that do; a leaving player's objects go to the host
 - Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
+- Kills: region kill counters, and the quests' lists of creatures to hunt with their announcements
+- The original's cheat checks: the level requirement of the session's difficulty, heroes changing type; off with
+  `--insecure`
 - Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):
   listing, player count, players joining and leaving, kicks and messages from the lobby
 - LAN game list announcement
@@ -32,7 +35,7 @@ Not yet:
 - The world state (`0x1B1`..`0x1B4`): the original keeps it in its own structures and serializes them for a
   player entering the world; this server sends that player what the host uploaded
 - Closed Net: characters stored at the lobby, loaded and saved by the server
-- Trade validation and the original's cheat checks
+- Trades run by the server, and the item checks (the original recomputes traded items from their definitions)
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
@@ -64,6 +67,9 @@ Players need TCP port 2006 open to the server. On a LAN the session shows up in 
 Data files: players whose `Pak\*.pak` / `Bin\*.bin` differ from the session's are refused, as with the original.
 With `--data-check=files --game-dir=<Sacred folder>` the reference is the server's copy of the game; by default
 the first player to join sets it, so the server doesn't need the game installed.
+
+Heroes must match the level bracket of the session's difficulty (`Bin\Balance.bin` from `--game-dir`, or the
+game's own 20/60/100/140/180), and the original's cheat checks apply; `--insecure` turns both off.
 
 The console accepts `status`, `kick <slot>`, `say <text>` and `quit`. SIGTERM and Ctrl+C shut down cleanly.
 

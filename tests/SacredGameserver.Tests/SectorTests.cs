@@ -8,7 +8,7 @@ namespace SacredGameserver.Tests;
 public class SectorTests
 {
     /// <summary>A 0x16F body whose data starts with the object's own header (0xFEEDF00D ...).</summary>
-    private static byte[] CreatePos(int reference, int type, int sector, uint flags = 0)
+    internal static byte[] CreatePos(int reference, int type, int sector, uint flags = 0)
     {
         var body = new byte[24 + 40];
         var data = body.AsSpan(24);
@@ -27,7 +27,7 @@ public class SectorTests
         return body;
     }
 
-    private static byte[] SectorChange(int current, int previous, int[] entered, int[] left, int freeRefs = 2000)
+    internal static byte[] SectorChange(int current, int previous, int[] entered, int[] left, int freeRefs = 2000)
     {
         var body = new byte[0x3E];
         BinaryPrimitives.WriteUInt16LittleEndian(body, (ushort)current);
@@ -44,7 +44,7 @@ public class SectorTests
         return body;
     }
 
-    private static async Task<FakeClient> JoinAsync(TestServer server, string name)
+    internal static async Task<FakeClient> JoinAsync(TestServer server, string name)
     {
         var client = await FakeClient.ConnectAsync(server.Port);
         await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody(name)));
@@ -201,6 +201,9 @@ public class SectorTests
         {
             await host.SendAsync(GameMessage.Create(type, BitConverter.GetBytes(type), 1, 1));
         }
+        // A round trip, so the uploads are in before the joiner asks.
+        await host.SendAsync(GameMessage.Create(MessageType.TimeSync, new byte[16], 1, 1));
+        await host.ReceiveUntilAsync(MessageType.TimeSyncReply);
 
         await joiner.SendAsync(GameMessage.Create(MessageType.WorldStateRequest, [], 2, 2));
         var state = (await joiner.ReceiveUntilAsync(0x1B1)).Where(m => m.Type is >= 0x1B1 and <= 0x1B4).ToList();

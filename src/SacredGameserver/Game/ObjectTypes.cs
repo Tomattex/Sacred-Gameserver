@@ -1,0 +1,18 @@
+namespace SacredGameserver.Game;
+
+/// <summary>
+/// What the original knows about object types from its type table (0x7E60 records of 0x80 bytes, class at +0x2E,
+/// filled from the game data at start; read from a running original).
+/// </summary>
+public static class ObjectTypes
+{
+    // The types of class 3, the creatures (the heroes 1..9 among them): the original builds a cCreature for them.
+    private static readonly (uint First, uint Last)[] Creatures =
+    [
+        (1, 9), (32, 109), (112, 137), (140, 146), (163, 167), (170, 368), (512, 516), (520, 528), (530, 533),
+        (536, 538), (540, 541), (543, 545), (550, 558), (560, 563), (565, 601), (640, 663), (665, 714), (1249, 1249),
+        (1879, 1879), (6114, 6114),
+    ];
+
+    public static bool IsCreature(uint type) => Creatures.Any(r => type >= r.First && type <= r.Last);
+}

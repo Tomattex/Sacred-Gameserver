@@ -91,15 +91,15 @@ type falls into a handler that only logs the message.
 
    | Offset | Field |
    |---|---|
-   | +0x000 | i32 lobby id (-1 without lobby) |
-   | +0x004 | u16 version check: `game * tincat - tincat * 10` (Gold 2.28: `2028 * 28 - 280 = 56504`; `SacredClosedNet.exe` is 2.25) |
-   | +0x006 | u8, shown in the player list |
+   | +0x000 | i32 lobby id (the Gold client sends 0 without a lobby) |
+   | +0x004 | u16 version check: `game * tincat - tincat * 10` (Gold 2.28: `2028 * 28 - 280 = 56504`; `SacredClosedNet.exe` is 2.25: 56420) |
+   | +0x006 | u8 the hero's save slot 1..8, its character block at the lobby; shown in the player list |
    | +0x007 | u8 hero class |
    | +0x008 | u8 data flow: 1 MODEM/ISDN, 2 LAN |
    | +0x009 | u8 nonzero: skip the level requirement |
    | +0x00E.. | u32 checksums of the data files, see below |
    | +0x08A | wchar[128] player name |
-   | +0x18A | 556 bytes hero summary, starting with the hero's level (u32) |
+   | +0x18A | 556 bytes hero summary: +0x00 u32 level, +0x04 u32 class, +0x08 name, +0xF3 u8 hardcore, +0xF9 u8 deaths (capped at 255), ... |
 
    Data file checksums (`0x493EA0`) and their bit in the mismatch mask:
    `Pak\Creature.pak` +0x0E bit 0, `Pak\Weapon.pak` +0x12 bit 1, `Pak\Items.pak` +0x36 bit 2,
@@ -108,13 +108,15 @@ type falls into a handler that only logs the message.
    `Bin\Wea.bin` +0x26 bit 23, unknown +0x2A bit 24 (taken from the first player). Each is the checksum function
    over the whole file, except: `wpmod.bin` covers its first `count * 224` bytes, `count` being its first u32;
    `Items13.pak` is always 0, because the presence check at the end of the table builder zeroes that entry.
-3. Level requirement (`0x4EE080`), unless +0x009 is set: the hero's level must be at least 1 and inside the
-   bracket of the session's difficulty. The bracket limits are loaded at run time and are not known yet; this
-   server doesn't check them.
+3. Level requirement (`0x4EE080`), unless +0x009 is set: the hero's level must be inside the bracket of the
+   session's difficulty, bounds included: bronze 1..B, silver A..C, gold B..D, platinum C..E, niobium D and up,
+   A..E being the five u32 at `Bin\Balance.bin` +0x9B8 (20, 60, 100, 140, 180). Even with +0x009 set, a hardcore
+   hero that died (summary +0xF3 and +0xF9) is refused.
 4. Refusal: `0x03F {u32 reason, u32 mismatch mask}` and the connection is closed. Reasons: 1 version, 2 the lobby
-   id is already in the session, 3 level requirements, 6 data files.
+   id is already in the session (checked only while the server is registered at a lobby), 3 level requirements,
+   6 data files. The checks run in that order.
 5. Acceptance: `0x011 {u8 flags, u8 slot, u8 0, u8 0, u16 0}`. Flags: 0x01 host, 0x02 session starting, 0x04 the
-   session is running (the host is in the world), 0x08 the lobby verified the player.
+   session is running (the host is in the world), 0x08 the server is registered at a lobby.
 6. Without a session password the server sends the player list. With one, the client sends `0x012` (the password,
    UTF-16) and gets `0x014` (accepted, then the player list) or `0x013` (wrong; after 3 to 10 tries the player is
    kicked). A host of a session without password may set one with `0x012`.
@@ -137,10 +139,10 @@ and `0x00B` somewhere among them: the network thread queues it (`0x4EC10E`) for 
     which the player list shows, and sends the hero to the other players whose hero is in the world (`0x4CDA80`).
 13. A player leaving (`0x4D6AC0`): the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving
     player's name (9 connection lost, 8 kicked). A client leaves the game by sending `0x150 {u32 reason}`
-    (`0x4CA4F9`; reason 7 is the cheat detection's): the server sets player +0x7D, does the above, sends the
-    `0x150` to the leaver as well and then the player list, in which the leaver is still listed but not in the
-    world. The client shows "Disconnecting" until it gets its own `0x150`, then closes the connection; the
-    server doesn't. `0x01C` is the same, except that the leaver is left out of the `0x150` and the server
+    (`0x4CA4F9`; reason 7 is the cheat detection's, see Cheat checks): the server sets player +0x7D, does the
+    above, sends the `0x150` to the leaver as well and then the player list if it changed (the leaver is still
+    listed, but not in the world). The client shows "Disconnecting" until it gets its own `0x150`, then closes
+    the connection; the server doesn't. `0x01C` is the same, except that the leaver is left out of the `0x150` and the server
     closes the connection.
 
 The chat, ref, trigger, start and enter steps above, with two players, are compared message by message against a
@@ -157,7 +159,7 @@ is the session: +0x00 u32 the server's public IPv4, +0x16 wchar[128] session nam
 |---|---|
 | +0x000 | u32 the player's IPv4 address, host byte order |
 | +0x004 | u8 hero class (7, the Vampiress' bat form, is shown as 6) |
-| +0x005 | u8 (first contact +0x006) |
+| +0x005 | u8 the hero's save slot (first contact +0x006) |
 | +0x006 | u8 hero in the world (player +0x7A, set by `0x00F`) and not leaving (+0x7D) |
 | +0x007 | u8 host |
 | +0x00C | u32 data flow |
@@ -268,10 +270,11 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
-- `0x17D {u32 ref, u32, u32 area}` from a client: a creature was killed (`0x4C647E`). The server applies it to
-  its copy of the creature and, if it has one and the area is not 0, counts the kill for the area's region and
-  sends `0x17E {u32 monsters left, u32 region}` to every player in the world, the killer included. Some creature
-  types are announced as well (`0x1A1`, `0x19E`, `0x19F`, `0x1D3`); not implemented here.
+- `0x17D {u32 ref, u32, u32 area}` from a client: a creature was killed (`0x4C647E`). If the server doesn't have
+  the object, or it isn't a creature (type class 3, see Object types) or is destroyed, nothing happens. Otherwise
+  the server marks its copy dead (state 9; a second `0x17D` counts again); if the area is not 0 and the ref above
+  16, it counts the kill for the area's region and sends `0x17E {u32 monsters left, u32 region}` to every player
+  in the world, the killer included. Then the kill counts in the hunt list, below.
 
   The region table (`0x632D48`, 32 entries of 64 bytes: u8 areas[16], char name[32], u32 count, u8 flag, u32
   left, u32 index) is filled by the start script (`initRegionKill`, `0x4775E0`). Read from a running original, the
@@ -291,13 +294,59 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 
   The first region listing the area counts the kill; an unlisted area gives `0x17E {0, 0}`. Under 1000 left the
   region is flagged (+0x34). The table also goes into the world state (`0x1B2`).
+- Hunt lists (`0x5D39FC`, `0x5D3A08`, ...): quests keep lists of creature types to kill (A), item types to
+  collect (B), and a third list (C). Entries of A and B are 76 bytes, `{u32 type, u32 left, u32 total, char
+  text[64]}` (the server reads only the first two), of C 12 bytes. A client's `0x1D3` / `0x1D4` / `0x1D5`
+  replaces list A / B / C whole and goes to the other players in the world (`0x4C7FD0`); the `0x1B1` upload sets
+  each list its header counts entries for (dwords 7..9; the lists end the message), and the `0x1B1` the server
+  sends carries its current lists. A kill whose creature type is in list A counts it down (`0x44E4C0`):
+  - more of the type left: `0x1D3` with the whole list to every player in the world, then `0x19F {u32 type}` to
+    the players in the world with the creature's sector loaded, the killer included;
+  - the last one (left reaches 0, or wraps above 200000): the entry goes, the last one moved into its place, and
+    the killer gets `0x1A1 {u32 type}` (origin 0), every player in the world `0x1D3`, and the others with the
+    sector loaded `0x19E {u32 0x10, u32 3, u32 0x44DF}` (a text id).
+
+  Origins are those of the `0x17D`. `0x1D2 {u32 ref, u32 type}` changes a creature's type in the server's copy
+  and goes to the other players in the world. Picking up an item of list B (`0x141`) is announced the same way
+  (`0x1A2`, `0x1A3`, `0x1D4`, `0x19E` with `0x44EB`, `0x1A0`); not implemented here.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
   up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, ...). The server parses them into its own state and passes
   nothing on. A client entering the world asks for the state with `0x1B5` (empty, `0x4C4C86`) and gets the four
   back in that order, origin 0, serialized from the server's state: `0x1B1` equals the upload, the others differ
-  (sizes too). This server keeps the last upload of each and sends that.
+  (sizes too). This server keeps the last upload of each and sends that, with its current hunt lists.
+- `0x122` (a player's inventory), `0x123` and `0x197` (the client's free refs, `0x4C82C9`, only checked and
+  logged): the server keeps them to itself.
 - `0x151`, empty: a player joined (origin: that player).
 - `0x156` / `0x157 {u32 slot, u32 reason}`: the host kicks a player quietly / with a message.
+
+### Object types
+
+The original's type table (0x7E60 records of 0x80 bytes, filled from the game data at start) gives each type a
+class at +0x2E. Class 3 are the creatures, the heroes (1..9) among them: types 1-9, 32-109, 112-137, 140-146,
+163-167, 170-368, 512-516, 520-528, 530-533, 536-538, 540-541, 543-545, 550-558, 560-563, 565-601, 640-663,
+665-714, 1249, 1879, 6114 (read from a running original).
+
+### Cheat checks
+
+The original has no switch for them; this server skips them with `--insecure`.
+
+- First contact: the level requirement, see Joining.
+- A client that finds a cheat itself leaves with reason 7 (`0x4CA50F`): unless its lobby id is 1..38 or negative,
+  and only once per player, every other player gets `0x009 {u32 0x6B}` (UI_ERROR_CHEATERKICK) in its name, then
+  the usual `0x150 {7}`.
+- A create or update of a hero (refs 1..16) is checked after the server applied it (`0x4CECBE`), with the type in
+  the object data (data +8, not the message's type field):
+  - `0x16E`, `0x16F`, `0x16C`, `0x169`, `0x16B` with a type from `0x20` on: the others get `0x009 {0x6B}` in the
+    hero's name, and its player is kicked with reason 7;
+  - any type other than the one the hero was created with, except for the Vampiress (6) and her bat form (7):
+    kicked with reason 13.
+
+  Kicked (`0x4D6AC0`): the player is sent `0x157 {u32 reason}` and its connection is closed (the original closes
+  it before the `0x157` goes out), the others get `0x150 {reason}`; the message goes no further.
+- Not implemented here: destroying an equipped item kicks the hero's player with reason 14 (`0x4C4D86`); items
+  set with `0x13F` and traded are recomputed from their definition (CheckItem `0x40F840`), and changed ones
+  repaired or made ethereal; updates from a player that doesn't own the object are refused unless it is a
+  creature (`0x4CE91D`); a second pickup of an ethereal item is refused with `0x142`.
 
 ### Broadcast modes
 
@@ -337,3 +386,7 @@ The gameserver connects to the lobby as a TinCat client with module 9910. Each l
 header after the CUSTOMDATA prefix (`0x48B800`): `u16 type, u32 key (from a per-type table, 0xDDCCBBxx),
 u32 length (header included), u32 0x47`. The message types and layouts are those the
 [Sacred Gold lobby server](https://github.com/kryotek777/Sacred-Gold-LobbyServer) implements.
+
+It registers in channel 5 (Open Net). After every accepted first contact it sends UserJoinedServer `{i32 lobby
+id, u16 block, u16 first}` (`0x48D130`), the block being the hero's save slot (first contact +0x006), and
+UserLeftServer `{i32 lobby id}` when the player goes.

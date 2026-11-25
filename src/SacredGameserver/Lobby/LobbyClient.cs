@@ -46,6 +46,9 @@ public sealed class LobbyClient : IAsyncDisposable
 
     public void Start() => _run = RunAsync(_cts.Token);
 
+    /// <summary>Registered at the lobby (0x48D100).</summary>
+    public bool LoggedIn => _loggedIn;
+
     /// <summary>Sends the current server info (players, flags) if logged in.</summary>
     public void UpdateInfo()
     {
@@ -55,31 +58,35 @@ public sealed class LobbyClient : IAsyncDisposable
         }
     }
 
-    public void PlayerJoined(int lobbyId, int slot)
+    /// <summary>
+    /// UserJoinedServer {permId, block, first} (0x48D130); the block is the hero's save slot (first contact +0x006).
+    /// Players without a lobby id (0 on a LAN) are left out.
+    /// </summary>
+    public void PlayerJoined(int lobbyId, int block)
     {
-        if (lobbyId < 0)
+        if (lobbyId <= 0)
         {
             return;
         }
         lock (_announced)
         {
-            _announced.Add((lobbyId, slot));
+            _announced.Add((lobbyId, block));
         }
         if (_loggedIn)
         {
-            Enqueue(LobbyMessageType.UserJoinedServer, UserJoined(lobbyId, slot, reannounce: false));
+            Enqueue(LobbyMessageType.UserJoinedServer, UserJoined(lobbyId, block, reannounce: false));
         }
     }
 
-    public void PlayerLeft(int lobbyId, int slot)
+    public void PlayerLeft(int lobbyId, int block)
     {
-        if (lobbyId < 0)
+        if (lobbyId <= 0)
         {
             return;
         }
         lock (_announced)
         {
-            _announced.Remove((lobbyId, slot));
+            _announced.Remove((lobbyId, block));
         }
         if (_loggedIn)
         {
@@ -87,11 +94,11 @@ public sealed class LobbyClient : IAsyncDisposable
         }
     }
 
-    private static byte[] UserJoined(int lobbyId, int slot, bool reannounce)
+    private static byte[] UserJoined(int lobbyId, int block, bool reannounce)
     {
         var body = new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(body, lobbyId);
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), (ushort)slot);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), (ushort)block);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(6), (ushort)(reannounce ? 0 : 1));
         return body;
     }
@@ -151,9 +158,9 @@ public sealed class LobbyClient : IAsyncDisposable
         _loggedIn = true;
         lock (_announced)
         {
-            foreach (var (lobbyId, slot) in _announced)
+            foreach (var (lobbyId, block) in _announced)
             {
-                Enqueue(LobbyMessageType.UserJoinedServer, UserJoined(lobbyId, slot, reannounce: true));
+                Enqueue(LobbyMessageType.UserJoinedServer, UserJoined(lobbyId, block, reannounce: true));
             }
         }
 
