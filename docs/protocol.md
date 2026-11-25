@@ -268,10 +268,34 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
-- `0x17D {u32 ref, u32, u32}` from a client, seen for creatures (`0x4C647E`): the server applies it to its copy
-  of the object and, when the object belongs to one of 32 groups (`0x632D48`, 64-byte entries, filled at run
-  time), counts the group's counter (+0x38) down and sends `0x17E {u32 counter, u32}` to the players in the
-  world. Not implemented here.
+- `0x17D {u32 ref, u32, u32 area}` from a client: a creature was killed (`0x4C647E`). The server applies it to
+  its copy of the creature and, if it has one and the area is not 0, counts the kill for the area's region and
+  sends `0x17E {u32 monsters left, u32 region}` to every player in the world, the killer included. Some creature
+  types are announced as well (`0x1A1`, `0x19E`, `0x19F`, `0x1D3`); not implemented here.
+
+  The region table (`0x632D48`, 32 entries of 64 bytes: u8 areas[16], char name[32], u32 count, u8 flag, u32
+  left, u32 index) is filled by the start script (`initRegionKill`, `0x4775E0`). Read from a running original, the
+  same in every mode and difficulty:
+
+  | Index | Name | Count | Areas |
+  |---|---|---|---|
+  | 1 | UI_REGION_SOUTHKERN | 7500 | 1-5, 10, 11, 13, 14 |
+  | 2 | UI_REGION_NORTHKERN | 7500 | 6-9, 20-24, 30-33 |
+  | 3 | UI_REGION_SUMPF | 5500 | 34-39, 42, 43 |
+  | 4 | UI_REGION_WUSTE | 8500 | 12, 13, 15-19 |
+  | 5 | UI_REGION_NORD | 6500 | 16, 25 |
+  | 6 | UI_REGION_LAVA | 5500 | 27-29, 44 |
+  | 7 | UI_REGION_SHADDARNUR | 3500 | 40, 41 |
+  | 8 | UI_REGION_UW_UPPER | 7500 | 51-58 |
+  | 9 | UI_REGION_UW_LOWER | 7500 | 59, 60 |
+
+  The first region listing the area counts the kill; an unlisted area gives `0x17E {0, 0}`. Under 1000 left the
+  region is flagged (+0x34). The table also goes into the world state (`0x1B2`).
+- World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
+  up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, ...). The server parses them into its own state and passes
+  nothing on. A client entering the world asks for the state with `0x1B5` (empty, `0x4C4C86`) and gets the four
+  back in that order, origin 0, serialized from the server's state: `0x1B1` equals the upload, the others differ
+  (sizes too). This server keeps the last upload of each and sends that.
 - `0x151`, empty: a player joined (origin: that player).
 - `0x156` / `0x157 {u32 slot, u32 reason}`: the host kicks a player quietly / with a message.
 

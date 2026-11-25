@@ -28,8 +28,9 @@ Not yet:
 - The original's own object model: it rebuilds every object and serializes it with its own changes (a few
   flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
   that copy; this server passes on the data the owner sent, to every player in the world.
-- Native handling of most of the 183 message types the original processes; they are relayed for now. One a
-  replayed session shows missing: `0x17D`, which the original answers with `0x17E` from creature group counters
+- Native handling of most of the 183 message types the original processes; they are relayed for now
+- The world state (`0x1B1`..`0x1B4`): the original keeps it in its own structures and serializes them for a
+  player entering the world; this server sends that player what the host uploaded
 - Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
 

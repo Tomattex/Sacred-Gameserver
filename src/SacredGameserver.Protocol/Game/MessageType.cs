@@ -114,6 +114,15 @@ public static class MessageType
     /// <summary>Client to server, {u32 ref}: the player dropped the object (e.g. it unloaded the object's sector).</summary>
     public const ushort ObjectUnloaded = 0x168;
 
+    /// <summary>Client to server, {u32 ref, u32, u32 area}: a creature was killed.</summary>
+    public const ushort Kill = 0x17D;
+
+    /// <summary>Server to client, {u32 monsters left, u32 region}: a region's kill counter.</summary>
+    public const ushort RegionKills = 0x17E;
+
+    /// <summary>Client to server, empty: send me the world's state (0x1B2, 0x1B4, 0x1B3, 0x1B1).</summary>
+    public const ushort WorldStateRequest = 0x1B5;
+
     /// <summary>Server to client: {u32 ref, u32 owner slot}, the player that simulates the object now.</summary>
     public const ushort ObjectOwner = 0x171;
     public const ushort KickQuietly = 0x156;
@@ -147,6 +156,9 @@ public static class MessageType
         RequestTriggers => "REQUEST_TRIGGERS",
         ClaimRefs => "CLAIM_REFS",
         ObjectUnloaded => "OBJECT_UNLOADED",
+        Kill => "KILL",
+        RegionKills => "REGION_KILLS",
+        WorldStateRequest => "WORLD_STATE_REQUEST",
         KickQuietly => "KICK_QUIETLY",
         Kick => "KICK",
         _ => $"0x{type:X3}",

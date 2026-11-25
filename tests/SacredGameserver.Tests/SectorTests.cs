@@ -192,6 +192,46 @@ public class SectorTests
     }
 
     [Fact]
+    public async Task JoinerGetsTheWorldStateTheHostUploaded()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await JoinAsync(server, "Host");
+        await using var joiner = await JoinAsync(server, "Joiner");
+        foreach (ushort type in new ushort[] { 0x1B2, 0x1B4, 0x1B3, 0x1B1 })
+        {
+            await host.SendAsync(GameMessage.Create(type, BitConverter.GetBytes(type), 1, 1));
+        }
+
+        await joiner.SendAsync(GameMessage.Create(MessageType.WorldStateRequest, [], 2, 2));
+        var state = (await joiner.ReceiveUntilAsync(0x1B1)).Where(m => m.Type is >= 0x1B1 and <= 0x1B4).ToList();
+        Assert.Equal([0x1B2, 0x1B4, 0x1B3, 0x1B1], state.Select(m => (int)m.Type));
+        Assert.All(state, m => Assert.Equal(m.Type, BitConverter.ToUInt16(m.Body)));
+        Assert.DoesNotContain(await host.ReceiveForAsync(TimeSpan.FromMilliseconds(300)), m => m.Type is >= 0x1B1 and <= 0x1B5);
+    }
+
+    [Fact]
+    public async Task KillsCountDownTheRegion()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await JoinAsync(server, "Host");
+        await host.SendAsync(GameMessage.Create(0x018, BitConverter.GetBytes(100), 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x20, 50, 100), 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x21, 50, 100), 1, 1));
+
+        var kill = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(kill, 0x20);
+        BinaryPrimitives.WriteInt32LittleEndian(kill.AsSpan(8), 25);
+        await host.SendAsync(GameMessage.Create(MessageType.Kill, kill, 1, 1));
+        BinaryPrimitives.WriteInt32LittleEndian(kill, 0x21);
+        await host.SendAsync(GameMessage.Create(MessageType.Kill, kill, 1, 1));
+
+        await host.ReceiveUntilAsync(MessageType.RegionKills);
+        var second = (await host.ReceiveUntilAsync(MessageType.RegionKills)).Last();
+        Assert.Equal(6498, BinaryPrimitives.ReadInt32LittleEndian(second.Body));
+        Assert.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(second.Body[4..]));
+    }
+
+    [Fact]
     public async Task LowRefsAreToppedUp()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

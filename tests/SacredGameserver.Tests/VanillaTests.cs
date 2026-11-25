@@ -76,6 +76,29 @@ public class VanillaTests(ITestOutputHelper output)
         output.WriteLine($"original: {original.Count} lines, this server: {mine.Count} lines");
     }
 
+    /// <summary>
+    /// Plays the recording (SACREDGS_REPLAY) until the hero is in the world, then a second player joins and asks
+    /// for the world; both servers' answers go next to the recording (.joiner.original, .joiner.ours).
+    /// </summary>
+    [SkippableFact]
+    public async Task ReplayCaptureWithJoiner()
+    {
+        var capture = Environment.GetEnvironmentVariable("SACREDGS_REPLAY");
+        Skip.If(Disabled || capture is null, "SACREDGS_VANILLA / SACREDGS_VANILLA_DIR / SACREDGS_REPLAY not set");
+        var sent = Replay.Load(capture!, connection: 1);
+        var reference = FirstContactFor("Replay");
+        foreach (var file in FirstContact.DataFiles)
+        {
+            reference.AsSpan(file.Offset, 4).CopyTo(sent[0].Body.AsSpan(file.Offset));
+        }
+
+        var original = await Replay.RunWithJoinerAsync(IPEndPoint.Parse(Target!), sent, FirstContactFor("Joiner"));
+        await File.WriteAllLinesAsync(capture + ".joiner.original", original);
+        await using var ours = await TestServer.StartAsync(new Configuration.ServerOptions());
+        var mine = await Replay.RunWithJoinerAsync(new IPEndPoint(IPAddress.Loopback, ours.Port), sent, FirstContactFor("Joiner"));
+        await File.WriteAllLinesAsync(capture + ".joiner.ours", mine);
+    }
+
     [SkippableFact]
     public async Task OriginalAnswersOurFirstContact()
     {

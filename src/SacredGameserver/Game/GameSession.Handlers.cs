@@ -116,6 +116,15 @@ public sealed partial class GameSession
             case MessageType.ObjectUnloaded when body.Length >= 4:
                 OnObjectUnloaded(player, BinaryPrimitives.ReadInt32LittleEndian(body));
                 return;
+            case 0x1B1 or 0x1B2 or 0x1B3 or 0x1B4:
+                OnWorldState(player, message.Type, body);
+                return;
+            case MessageType.WorldStateRequest:
+                OnWorldStateRequest(player);
+                return;
+            case MessageType.Kill when body.Length >= 12:
+                OnKill(player, body);
+                return;
         }
 
         if (VanillaIgnored.Contains(message.Type))
