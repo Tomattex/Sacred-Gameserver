@@ -14,6 +14,12 @@ public sealed partial class GameSession
     private const ushort EnteredWorld = 0x017;
     private const ushort EnteredWorldHost = 0x018;
 
+    // Object messages that change part of an object that exists (0x4CE750): FX_UPDATE, UPDATE_STATDATA, and one
+    // the original only applies to its copy (0x46D5C0).
+    private const ushort FxUpdate = 0x11A;
+    private const ushort StatDataUpdate = 0x11B;
+    private const ushort ObjectChange = 0x14B;
+
     /// <summary>Refs every other player gets when the host enters the world (0x4CA0D3).</summary>
     private const int JoinerRefs = 1000;
 
@@ -98,16 +104,19 @@ public sealed partial class GameSession
             case MessageType.Kick or MessageType.KickQuietly when body.Length >= 8:
                 OnKickRequest(player, message.Type, body);
                 return;
+            case MessageType.SectorChange:
+                OnSectorChange(player, message);
+                return;
         }
 
         if (VanillaIgnored.Contains(message.Type))
         {
             return;
         }
-        if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) || WorldCache.IsDestroy(message.Type))
+        if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) || WorldCache.IsDestroy(message.Type) ||
+            message.Type is FxUpdate or StatDataUpdate or ObjectChange)
         {
-            var type = _world.Record(player.Slot, message.Type, body);
-            Broadcast(type, body, OriginOf(player, message), p => p.State == PlayerState.InGame && p != player);
+            OnObject(player, message);
             return;
         }
         if (VanillaHandled.Contains(message.Type))
@@ -130,6 +139,41 @@ public sealed partial class GameSession
     /// <summary>Re-sends a player's message to the other players.</summary>
     private void Relay(Player from, GameMessage message) =>
         Broadcast(message.Type, message.Body, OriginOf(from, message), p => p != from);
+
+    /// <summary>
+    /// Object messages (0x4C4D07). A create goes to the players in the world that don't have the object yet (the
+    /// original serializes it for them, UpdateSector 0x4CD040); 0x16C, 0x169, 0x11A and 0x11B go to the players that
+    /// have it (broadcast mode 6); 0x16D, 0x16B and 0x14B only change the server's copy.
+    /// </summary>
+    private void OnObject(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        if (body.Length < 4)
+        {
+            return;
+        }
+        var origin = OriginOf(player, message);
+        var type = message.Type is FxUpdate or StatDataUpdate or ObjectChange
+            ? message.Type
+            : _world.Record(player.Slot, message.Type, body);
+        var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
+        switch (type)
+        {
+            case WorldCache.Create or WorldCache.CreatePos:
+                foreach (var p in Players.Where(p => p != player && p.State == PlayerState.InGame && !_world.Knows(reference, p.Slot)))
+                {
+                    Send(p, type, body, origin);
+                    _world.MarkKnown(reference, p.Slot);
+                }
+                break;
+            case WorldCache.Update or WorldCache.UpdatePos or FxUpdate or StatDataUpdate:
+                Broadcast(type, body, origin, p => p != player && _world.Knows(reference, p.Slot));
+                break;
+            case WorldCache.Destroy or WorldCache.DestroyExit:
+                Broadcast(type, body, origin, p => p.State == PlayerState.InGame && p != player);
+                break;
+        }
+    }
 
     /// <summary>
     /// The objects a leaving player simulated go to the host, so they keep moving (TransferObjects 0x4CDE70);
@@ -162,7 +206,7 @@ public sealed partial class GameSession
     private void SendWorld(Player player)
     {
         var count = 0;
-        foreach (var (owner, type, body) in _world.Snapshot())
+        foreach (var (reference, owner, type, body) in _world.Snapshot().ToList())
         {
             if (owner == player.Slot)
             {
@@ -170,6 +214,7 @@ public sealed partial class GameSession
             }
             var origin = owner is >= 1 and <= 16 && _slots[owner] is not null ? owner : GameMessage.ServerOrigin;
             Send(player, type, body, origin);
+            _world.MarkKnown(reference, player.Slot);
             count++;
         }
         Log.Info($"Sent {count} object messages to {player}");
@@ -335,8 +380,8 @@ public sealed partial class GameSession
     }
 
     /// <summary>
-    /// The calendar goes to a player once, on joining, which is when the original was seen sending it. A periodic
-    /// one arriving while the world loads is the suspect of a client crash, so there is none.
+    /// The calendar goes to a player on joining and with every 0x148 once it is in the world (0x4D4230); the
+    /// original has no timer for it.
     /// </summary>
     private void SendCalendar(Player player) => Send(player, MessageType.Calendar, _calendar.ToMessageBody(), origin: 0);
 

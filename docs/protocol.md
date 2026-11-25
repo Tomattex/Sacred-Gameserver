@@ -6,7 +6,8 @@ integers are little-endian.
 
 The join sequence below was checked against a running original: `tests/SacredGameserver.Tests/VanillaTests.cs`
 sends it a first contact built by this code and records the answer (set `SACREDGS_VANILLA=<ip:port>` and
-`SACREDGS_VANILLA_DIR=<its folder>`).
+`SACREDGS_VANILLA_DIR=<its folder>`). With `SACREDGS_REPLAY=<file>` it also plays back what a real client sent in
+a `--capture` recording, to the original and to this server, and writes both answers next to the recording.
 
 ## Layers
 
@@ -126,11 +127,13 @@ at some point `0x00B`.
 8. When a player is accepted, every other player gets an empty `0x151` in the new player's name.
 9. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
    the session flag 0x10000 (starting) and is passed on to the others; a player's is not.
-10. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
+10. While loading, the client sends `0x148` for the sectors around its hero (see Sectors) and stays in the loading
+    screen until the server echoes it.
+11. The host enters the world with `0x018 {u32 sector count}`: the session is running (flag 0x80), every other
     player gets 1000 object refs, and everyone, the host included, gets an empty `0x018` in the host's name. A
     player entering a running session sends `0x017`; the original sends it the objects of every sector
     (`UpdateSector` `0x4CD040`) and then the `0x017` back.
-11. A player leaving: the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving player's name
+12. A player leaving: the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving player's name
     (9 connection lost, 8 kicked).
 
 The chat, ref, trigger, start and enter steps above, with two players, are compared message by message against a
@@ -172,8 +175,8 @@ Object ids 1..16 are the heroes; the server hands out the rest (0x11..0x1FFFB) s
 
 ### Objects
 
-Clients create and update the objects they own; the server keeps a copy of each (`0x4CE750`) and forwards the
-messages to the players that know the object.
+Clients create and update the objects they own; the server keeps a copy of each (`0x4CE750`) and remembers
+which players have it (object +0x3A, a bit per slot): the creator, and every player it is sent to.
 
 | Type | Message | Body |
 |---|---|---|
@@ -185,9 +188,52 @@ messages to the players that know the object.
 | `0x11A`, `0x11B`, `0x14B` | further updates | u32 ref, u32 object type, ... |
 | `0x166`, `0x167` | destroy | u32 ref, ... |
 
+The object data starts with its own header: `u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector, i32 x,
+i32 y, u8 layer`, so it carries the position also in the variants without one. Flags (object +0x14): 0x2 ethereal
+(not in the world, e.g. carried), 0x10 destroyed.
+
 An update for an object the server doesn't know is turned into the matching create ("Changed the
-OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server serializes its own copy into
-`0x16E` / `0x16F` (`0x4CD040`): with a position when the object has one.
+OBJECT_UPDATE/POS to CREATE/_POS"). What happens next (`0x4C4D07`):
+
+- `0x16E`, `0x16F`: `UpdateSector` (`0x4CD040`) serializes the server's copy for every player in the world that
+  doesn't have it, as `0x16E` / `0x16F` (with a position when the object has one). It leaves out some objects
+  for some players by the object's flags and owner.
+- `0x16C`, `0x169`, `0x11A`, `0x11B`: broadcast mode 6, the players that have the object.
+- `0x16D`, `0x16B`, `0x14B`: only the server's copy changes.
+
+The server's copy is a real object, serialized by its own code: it differs from what the owner sent in a few
+bytes (flags, applied `0x11A` updates). This server keeps the owner's last message instead.
+
+### Sectors
+
+The world has `0x1964` sectors. Per sector the original keeps (40-byte table, `0x4C04B0`) the players that have
+it loaded, whether its scripts ran, the player that simulates it (+0x24) and state that goes into the calendar.
+
+`0x148`, client to server, exactly 62 bytes (`0x4C7202`, `0x4CF0D0`), sent when the player's view moves:
+
+| Offset | Field |
+|---|---|
+| +0x00 | u16 current sector |
+| +0x02 | u16 previous sector |
+| +0x04 | u16[9] sectors entered (0: none) |
+| +0x16 | u16[9] sectors left |
+| +0x28 | u8[9] per entered sector: nobody had it loaded ("ENTERSECTOR with scripts"), set by the server |
+| +0x31 | u8[9] per entered sector: nobody ever had it ("INITSECTOR with scripts"), set by the server |
+| +0x3A | u32 refs the client has left; under 500 the server sends 1000 more |
+
+For each entered sector the server sends the player its objects (`0x4CD4E0`, by ascending ref): `0x16F` for
+those the player doesn't have, `0x169` for the others, with origin 0. It skips the player's own hero, heroes of
+players not in the world, ethereal and destroyed objects and objects whose owner is gone. A creature's equipped
+items are sent along, and a creature far from its owner's hero (over 3000) and near the player's (under 1500)
+is handed to the player (`0x4D6950`); this server does neither. Then it echoes `0x148` with the current and
+previous sector and the left list zeroed and the flags filled in. The loading client waits for this echo.
+
+The player that simulates a sector: if nobody simulates the current sector, the player does and gets `0x020`
+(empty). Otherwise, if it simulated the previous sector, it gets `0x01F` (empty). A previous sector it simulated
+goes to the lowest other slot that has it loaded, with `0x020`, if that player's hero stands in it; else to
+nobody.
+
+Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `UpdateSector` runs for all objects.
 
 ### Chat
 
@@ -201,7 +247,9 @@ OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server se
 - `0x009 {u32 code}`: error answer, e.g. 0x64 for a kick request from a non-host.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
   u16 minute, u16 second}`, the rest zero. Measured on the original: it starts at 08:00 of 14.02.1370 and runs 24
-  times faster than real time. Sent unprompted from time to time.
+  times faster than real time. Sent on joining and with the answer to every `0x148` of a player in the world;
+  there is no timer. The original fills in more: the weather of the player's sector (sector table +4..+0x23)
+  and region data.
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
@@ -212,8 +260,9 @@ OBJECT_UPDATE/POS to CREATE/_POS"). For a player entering a sector the server se
 
 The original's broadcast (`0x4D3EA0`) selects recipients by mode: 1 everyone else, 2 players in the world,
 3 / 4 players inside / outside the object's sector, 5 a team, 6 players that know the object (object +0x3A bit
-mask), 7 players in the same sector, 8 sector and object both. This server relays to everyone in the session until
-it keeps a copy of the world.
+mask), 7 players in the same sector, 8 sector and object both. Every mode but 1, 5 and 6 takes only players in
+the world. "Inside a sector" means having it loaded (`0x148`); 7 compares the sector the player's hero is in. This
+server uses mode 6 for object updates and relays the other messages to everyone in the session.
 
 ## LAN game list
 

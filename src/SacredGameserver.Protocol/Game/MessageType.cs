@@ -43,6 +43,15 @@ public static class MessageType
     /// <summary>Server to client: the state of all 16 player slots (0x3762 bytes).</summary>
     public const ushort PlayerList = 0x01B;
 
+    /// <summary>
+    /// Server to client, empty: the player simulated the sector it came from and walked into one that someone else
+    /// simulates.
+    /// </summary>
+    public const ushort SectorMasterLost = 0x01F;
+
+    /// <summary>Server to client, empty: the player simulates the sector it is in (nobody did).</summary>
+    public const ushort SectorMaster = 0x020;
+
     public const ushort ChatLong = 0x032;
 
     /// <summary>Forwarded to the player whose lobby id is the body's first dword.</summary>
@@ -71,6 +80,12 @@ public static class MessageType
 
     /// <summary>Internal: a connection was closed.</summary>
     public const ushort InternalConnectionLost = 0x109;
+
+    /// <summary>
+    /// Client to server, 62 bytes: the sectors the player's view entered and left; echoed with the server's part
+    /// filled in.
+    /// </summary>
+    public const ushort SectorChange = 0x148;
 
     /// <summary>Server to client, {u32 reason} in the leaving player's name: 8 kicked, 9 connection lost.</summary>
     public const ushort PlayerLeft = 0x150;
@@ -104,6 +119,9 @@ public static class MessageType
         Welcome => "WELCOME",
         Password => "PASSWORD",
         PlayerList => "PLAYER_LIST",
+        SectorMasterLost => "SECTOR_MASTER_LOST",
+        SectorMaster => "SECTOR_MASTER",
+        SectorChange => "SECTOR_CHANGE",
         ChatLong => "CHAT_LONG",
         LobbyForwardA or LobbyForwardB => "LOBBY_FORWARD",
         Refused => "REFUSED",

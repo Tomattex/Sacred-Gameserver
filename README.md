@@ -15,25 +15,28 @@ Early. What works:
 - TinCat transport, message packing (zlib and XOR-chained blocks) and checksums, byte-compatible with the original
 - Joining: version check, data-file verification, session password, host selection and host transfer, player list
 - Time sync, object ref and trigger allocation, chat (public, team, private, system), kicks
-- Objects: the last create and update of every object are kept and sent to players joining a running session;
-  a leaving player's objects go to the host
+- Objects: the last create and update of every object are kept; creates go to the players that don't have the
+  object, updates to those that do; a leaving player's objects go to the host
+- Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
 - Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):
   listing, player count, players joining and leaving, kicks and messages from the lobby
-- LAN game list announcements on every network adapter
+- LAN game list announcement
 - `Gameserver.cfg` compatibility
 
 Not yet:
 
-- Sectors. The original sends each player only what happens in the sectors around them and the objects of a
-  sector when they enter it; this server sends everything to everyone, and all objects at once on joining.
+- The original's own object model: it rebuilds every object and serializes it with its own changes (a few
+  flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
+  that copy; this server passes on the data the owner sent, to every player in the world.
 - Native handling of most of the 183 message types the original processes; they are relayed for now
 - Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
 
-Not played with real game clients yet. The joining sequence and a scripted two-player session (chat, refs,
-triggers, starting, entering the world, leaving) are compared message by message against the original
-`gameserver.exe` (`VanillaTests`, see [docs/protocol.md](docs/protocol.md)); the rest of the tests use a scripted
-client.
+The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
+leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
+[docs/protocol.md](docs/protocol.md)), and so is a recording of a real client loading the world (`--capture`,
+replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. Tried with a real client only as
+far as loading the world.
 
 ## Building
 

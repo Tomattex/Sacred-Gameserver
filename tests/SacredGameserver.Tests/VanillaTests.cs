@@ -50,6 +50,32 @@ public class VanillaTests(ITestOutputHelper output)
         Assert.Equal(Comparable(original), Comparable(mine));
     }
 
+    /// <summary>
+    /// Replays what a real client sent in a --capture recording (SACREDGS_REPLAY, connection 1) to the original and
+    /// prints what each server answers, as JSON lines next to the recording.
+    /// </summary>
+    [SkippableFact]
+    public async Task ReplayCapture()
+    {
+        var capture = Environment.GetEnvironmentVariable("SACREDGS_REPLAY");
+        Skip.If(Disabled || capture is null, "SACREDGS_VANILLA / SACREDGS_VANILLA_DIR / SACREDGS_REPLAY not set");
+        var sent = Replay.Load(capture!, connection: 1);
+        // The data checksums must match the original's folder, not the recording player's install.
+        var first = sent[0].Body;
+        var reference = FirstContactFor("Replay");
+        foreach (var file in FirstContact.DataFiles)
+        {
+            reference.AsSpan(file.Offset, 4).CopyTo(first.AsSpan(file.Offset));
+        }
+
+        var original = await Replay.RunAsync(IPEndPoint.Parse(Target!), sent);
+        await File.WriteAllLinesAsync(capture + ".original", original);
+        await using var ours = await TestServer.StartAsync(new Configuration.ServerOptions());
+        var mine = await Replay.RunAsync(new IPEndPoint(IPAddress.Loopback, ours.Port), sent);
+        await File.WriteAllLinesAsync(capture + ".ours", mine);
+        output.WriteLine($"original: {original.Count} lines, this server: {mine.Count} lines");
+    }
+
     [SkippableFact]
     public async Task OriginalAnswersOurFirstContact()
     {

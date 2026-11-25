@@ -4,13 +4,13 @@ namespace SacredGameserver.Game;
 
 /// <summary>
 /// The objects the players created, as the last create and update message of each. The original keeps real objects
-/// and serializes them for players entering a sector (UpdateSector 0x4CD040); replaying the messages gives a player
-/// who joins a running session the same objects, with their state as of the last full update.
+/// and serializes them for players entering a sector (UpdateSector 0x4CD040, 0x4CD4E0); replaying the messages gives
+/// a player the same objects, with their state as of the last full update.
 /// </summary>
 public sealed class WorldCache
 {
     // Object messages (0x4CE750): +0 u32 ref, +4 u32 object type, then for the _POS variants four dwords of
-    // position (sector, x, y, layer) and the object's own data.
+    // position (x, y, layer, sector) and the object's own data.
     public const ushort Create = 0x16E;
     public const ushort CreatePos = 0x16F;
     public const ushort CreateOther = 0x16D;
@@ -20,6 +20,16 @@ public sealed class WorldCache
     public const ushort Destroy = 0x166;
     public const ushort DestroyExit = 0x167;
 
+    private const int PositionHeaderSize = 24;
+
+    // The object's data starts with its own header: u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector,
+    // i32 x, i32 y, u8 layer. It carries the position also when the message doesn't.
+    private const uint DataMagic = 0xFEEDF00D;
+    private const int DataHeaderSize = 27;
+
+    // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed.
+    private const uint Ethereal = 0x2;
+
     private readonly Dictionary<int, Entry> _objects = [];
 
     public int Count => _objects.Count;
@@ -27,6 +37,7 @@ public sealed class WorldCache
     public static bool IsCreate(ushort type) => type is Create or CreatePos or CreateOther;
     public static bool IsUpdate(ushort type) => type is Update or UpdatePos or UpdateOther;
     public static bool IsDestroy(ushort type) => type is Destroy or DestroyExit;
+    public static bool HasPosition(ushort type) => type is CreatePos or UpdatePos or UpdateOther;
 
     /// <summary>Records an object message. Returns the type to relay: an update for an unknown object becomes a
     /// create, as the original does ("Changed the OBJECT_UPDATE/POS to CREATE/_POS").</summary>
@@ -48,7 +59,8 @@ public sealed class WorldCache
         }
         if (IsCreate(type))
         {
-            _objects[reference] = new Entry(owner, type, body.ToArray());
+            // A create makes the creator the only player that knows the object (0x4CE750).
+            _objects[reference] = new Entry(owner, type, body.ToArray()) { Known = Bit(owner) };
         }
         else if (_objects.TryGetValue(reference, out var entry))
         {
@@ -76,18 +88,73 @@ public sealed class WorldCache
         return moved;
     }
 
-    /// <summary>The messages that recreate every object: its create, then its latest update.</summary>
-    public IEnumerable<(int Owner, ushort Type, byte[] Body)> Snapshot()
+    /// <summary>Whether the player in <paramref name="slot"/> has the object (object +0x3A).</summary>
+    public bool Knows(int reference, int slot) =>
+        _objects.TryGetValue(reference, out var e) && (e.Known & Bit(slot)) != 0;
+
+    public void MarkKnown(int reference, int slot)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.Known |= Bit(slot);
+        }
+    }
+
+    /// <summary>A player left: whoever takes the slot next knows nothing.</summary>
+    public void Forget(int slot)
     {
         foreach (var e in _objects.Values)
         {
-            yield return (e.Owner, e.CreateType, e.CreateBody);
+            e.Known &= (ushort)~Bit(slot);
+        }
+    }
+
+    public int OwnerOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.Owner : 0;
+
+    /// <summary>The objects in the world in <paramref name="sector"/>, ethereal ones left out, by ref.</summary>
+    public IEnumerable<int> InSector(int sector) => _objects
+        .Where(o => o.Value.Header is { } h && h.Sector == sector && (h.Flags & Ethereal) == 0)
+        .Select(o => o.Key)
+        .Order();
+
+    /// <summary>
+    /// The object as a _POS message body, which is how the original sends an object of a sector (0x4CDA80): ref,
+    /// type, x, y, layer, sector, then the object's data from its latest create or update.
+    /// </summary>
+    public byte[]? PositionBody(int reference)
+    {
+        if (!_objects.TryGetValue(reference, out var e) || e.Header is not { } h)
+        {
+            return null;
+        }
+        var data = e.Data;
+        var body = new byte[PositionHeaderSize + data.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), h.Type);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(8), h.X);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(12), h.Y);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(16), h.Layer);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(20), h.Sector);
+        data.CopyTo(body.AsSpan(PositionHeaderSize));
+        return body;
+    }
+
+    /// <summary>The messages that recreate every object: its create, then its latest update.</summary>
+    public IEnumerable<(int Reference, int Owner, ushort Type, byte[] Body)> Snapshot()
+    {
+        foreach (var (reference, e) in _objects)
+        {
+            yield return (reference, e.Owner, e.CreateType, e.CreateBody);
             if (e.UpdateBody is not null)
             {
-                yield return (e.Owner, e.UpdateType, e.UpdateBody);
+                yield return (reference, e.Owner, e.UpdateType, e.UpdateBody);
             }
         }
     }
+
+    private static ushort Bit(int slot) => slot is >= 1 and <= 16 ? (ushort)(1 << (slot - 1)) : (ushort)0;
+
+    private readonly record struct ObjectHeader(uint Type, uint Flags, uint Sector, int X, int Y, uint Layer);
 
     private sealed class Entry(int owner, ushort createType, byte[] createBody)
     {
@@ -96,5 +163,47 @@ public sealed class WorldCache
         public byte[] CreateBody { get; } = createBody;
         public ushort UpdateType { get; set; }
         public byte[]? UpdateBody { get; set; }
+
+        /// <summary>Bit n-1: player n has the object.</summary>
+        public ushort Known { get; set; }
+
+        private ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
+        private byte[] LatestBody => UpdateBody ?? CreateBody;
+
+        public ReadOnlySpan<byte> Data => LatestBody.AsSpan(HasPosition(LatestType) ? PositionHeaderSize : 8);
+
+        public ObjectHeader? Header
+        {
+            get
+            {
+                if (LatestBody.Length < (HasPosition(LatestType) ? PositionHeaderSize : 8))
+                {
+                    return null;
+                }
+                var d = Data;
+                if (d.Length >= DataHeaderSize && BinaryPrimitives.ReadUInt32LittleEndian(d) == DataMagic)
+                {
+                    return new ObjectHeader(
+                        BinaryPrimitives.ReadUInt32LittleEndian(d[8..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(d[12..]),
+                        BinaryPrimitives.ReadUInt16LittleEndian(d[16..]),
+                        BinaryPrimitives.ReadInt32LittleEndian(d[18..]),
+                        BinaryPrimitives.ReadInt32LittleEndian(d[22..]),
+                        d[26]);
+                }
+                if (!HasPosition(LatestType))
+                {
+                    return null;
+                }
+                var b = LatestBody.AsSpan();
+                return new ObjectHeader(
+                    BinaryPrimitives.ReadUInt32LittleEndian(b[4..]),
+                    0,
+                    BinaryPrimitives.ReadUInt32LittleEndian(b[20..]),
+                    BinaryPrimitives.ReadInt32LittleEndian(b[8..]),
+                    BinaryPrimitives.ReadInt32LittleEndian(b[12..]),
+                    BinaryPrimitives.ReadUInt32LittleEndian(b[16..]));
+            }
+        }
     }
 }

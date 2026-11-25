@@ -53,6 +53,9 @@ public sealed class Player
 
     public int PasswordTries { get; set; }
 
+    /// <summary>The sector the player is in, from its last 0x148 (the original reads it off the hero object).</summary>
+    public int Sector { get; set; }
+
     /// <summary>Round trip of the last time sync, in milliseconds.</summary>
     public int RoundTrip { get; set; }
 

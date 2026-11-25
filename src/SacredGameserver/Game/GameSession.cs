@@ -347,6 +347,8 @@ public sealed partial class GameSession
             PlayerCount--;
             // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
             _world.Remove(player.Slot);
+            _world.Forget(player.Slot);
+            _sectors.Forget(player.Slot);
             if (player.IsHost)
             {
                 ChooseNewHost();
