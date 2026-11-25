@@ -163,6 +163,9 @@ public static class ConfigLoader
             case "lobby-channel":
                 o.LobbyChannel = Int(key, value);
                 break;
+            case "closed-net":
+                o.ClosedNet = Bool(key, value);
+                break;
             case "player-data":
                 o.PlayerData = Int(key, value);
                 break;

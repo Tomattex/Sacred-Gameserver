@@ -1,5 +1,6 @@
 using System.Net;
 using SacredGameserver.Logging;
+using SacredGameserver.Protocol;
 using SacredGameserver.Protocol.Lobby;
 
 namespace SacredGameserver.Configuration;
@@ -60,6 +61,15 @@ public sealed class ServerOptions
 
     /// <summary>Lobby channel the session is listed in; 5 is "Open Net", where the original registers.</summary>
     public int LobbyChannel { get; set; } = ServerInfo.OpenNetChannel;
+
+    /// <summary>
+    /// Closed Net: players come with SacredClosedNet.exe (2.25) and their characters from the lobby. Not in the
+    /// original, which only loads a character the lobby sends unasked.
+    /// </summary>
+    public bool ClosedNet { get; set; }
+
+    /// <summary>The game version clients must have: Gold, or the Closed Net client's.</summary>
+    public int GameVersion => ClosedNet ? ProtocolVersion.SacredClosedNet : ProtocolVersion.SacredGold;
 
     /// <summary>Player info shown in the session (NETWORK_PLAYERDATA): 0 none, 1 standard, 2 extended.</summary>
     public int PlayerData { get; set; } = 1;
@@ -127,6 +137,10 @@ public sealed class ServerOptions
         if (Internet && string.IsNullOrWhiteSpace(LobbyHost))
         {
             yield return "internet mode needs a lobby host";
+        }
+        if (ClosedNet && !Internet)
+        {
+            yield return "closed net needs a lobby (internet mode)";
         }
         if (DataCheck == DataCheckMode.GameFiles && string.IsNullOrWhiteSpace(GameDirectory))
         {

@@ -77,6 +77,96 @@ public class LobbyTests
         listener.Stop();
     }
 
+    /// <summary>A lobby that accepts the server's logon and login; returns the connection.</summary>
+    private static async Task<(TcpClient, TinCatStream)> AcceptServerAsync(TcpListener listener, CancellationToken token)
+    {
+        var socket = await listener.AcceptTcpClientAsync(token);
+        var lobby = new TinCatStream(socket.GetStream());
+        await lobby.ReadAsync(token);
+        await lobby.WriteAsync(TinCatHeader.ServerId, 77, TinCatMessageType.LogOnAccepted,
+            new TinCatLogOn(77, "user", "-").ToArray(), token);
+        await ReadLobbyMessageAsync(lobby, token);
+        await lobby.WriteAsync(TinCatHeader.ServerId, 77, TinCatMessageType.CustomData,
+            CustomData.Create(CustomData.LobbyModule, 12, LobbyMessage.Create(LobbyMessageType.ServerLoginRequest, [1, 2, 3, 4])),
+            token);
+        return (socket, lobby);
+    }
+
+    [Fact]
+    public async Task ClosedNetPlayersGetTheirCharacterFromTheLobby()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var server = await TestServer.StartAsync(new ServerOptions
+        {
+            Internet = true,
+            LobbyHost = "127.0.0.1",
+            LobbyPort = ((IPEndPoint)listener.LocalEndpoint).Port,
+            ClosedNet = true,
+        });
+        var (socket, lobby) = await AcceptServerAsync(listener, timeout.Token);
+        using var _ = socket;
+        await using var __ = lobby;
+        await Task.Delay(200);
+
+        async Task<FakeClient> JoinAsync(int lobbyId, byte heroSlot, bool hardcore)
+        {
+            var client = await FakeClient.ConnectAsync(server.Port);
+            var body = FakeClient.FirstContactBody($"Player {lobbyId}");
+            BinaryPrimitives.WriteInt32LittleEndian(body, lobbyId);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ProtocolVersion.Check(ProtocolVersion.SacredClosedNet));
+            body[6] = heroSlot;
+            body[FirstContact.HeroOffset + 0xF3] = (byte)(hardcore ? 1 : 0);
+            await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));
+            await client.ReceiveUntilAsync(MessageType.Welcome);
+            return client;
+        }
+
+        async Task<byte[]> RequestedAsync(int lobbyId, short block)
+        {
+            LobbyMessageType type;
+            byte[] data;
+            do
+            {
+                (type, data) = await ReadLobbyMessageAsync(lobby, timeout.Token);
+            }
+            while (type != LobbyMessageType.ServerRequestsClientsPublicData);
+            var request = data.AsSpan(LobbyMessage.HeaderSize);
+            Assert.Equal(14, request.Length);
+            Assert.Equal(lobbyId, BinaryPrimitives.ReadInt32LittleEndian(request));
+            Assert.Equal(block, BinaryPrimitives.ReadInt16LittleEndian(request[4..]));
+
+            // What the lobby sends a server: the save's preview, then the savegame (here a stand-in).
+            var save = new byte[556 + 4 + 40];
+            save[0xF3] = 1;
+            save[^1] = 0x5A;
+            var answer = new byte[18 + save.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(answer, lobbyId);
+            BinaryPrimitives.WriteInt16LittleEndian(answer.AsSpan(4), block);
+            BinaryPrimitives.WriteInt32LittleEndian(answer.AsSpan(6), save.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(answer.AsSpan(14), save.Length);
+            save.CopyTo(answer, 18);
+            await lobby.WriteAsync(TinCatHeader.ServerId, 77, TinCatMessageType.CustomData,
+                CustomData.Create(CustomData.LobbyModule, 11, LobbyMessage.Create(LobbyMessageType.SendPublicData, answer)),
+                timeout.Token);
+            return save;
+        }
+
+        // The host's character is hardcore, so the session is.
+        await using var host = await JoinAsync(1234, 2, hardcore: true);
+        var save = await RequestedAsync(1234, 2);
+        var loaded = (await host.ReceiveUntilAsync(MessageType.CharacterSavegame)).Last();
+        Assert.Equal(save, loaded.Body.ToArray());
+
+        // A softcore hero can't play in it.
+        await using var other = await JoinAsync(5678, 1, hardcore: false);
+        await RequestedAsync(5678, 1);
+        var kick = (await other.ReceiveUntilAsync(MessageType.Kick)).Last();
+        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(kick.Body));
+        listener.Stop();
+    }
+
     private static async Task<(LobbyMessageType, byte[])> ReadLobbyMessageAsync(TinCatStream stream, CancellationToken token)
     {
         while (true)

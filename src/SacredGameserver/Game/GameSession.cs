@@ -53,7 +53,7 @@ public sealed partial class GameSession
         _net = net;
         _checksums = checksums;
         _brackets = LevelBrackets.Load(options.GameDirectory);
-        _versionCheck = ProtocolVersion.Check();
+        _versionCheck = ProtocolVersion.Check(options.GameVersion);
         Password = options.Password;
     }
 

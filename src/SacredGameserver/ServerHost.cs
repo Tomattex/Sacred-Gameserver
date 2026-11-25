@@ -41,7 +41,7 @@ public sealed class ServerHost
         if (_options.LanPort > 0)
         {
             lan = new LanAnnouncer(_options.LanPort, publicAddress, address => new LanAnnouncement(
-                ProtocolVersion.Check(),
+                ProtocolVersion.Check(_options.GameVersion),
                 (ushort)_options.TcpPort,
                 address,
                 session.Flags,
@@ -59,6 +59,10 @@ public sealed class ServerHost
             session.PlayerJoined += p => lobby.PlayerJoined(p.LobbyId, p.HeroSlot);
             session.PlayerLeft += p => lobby.PlayerLeft(p.LobbyId, p.HeroSlot);
             session.AtLobby = () => lobby.LoggedIn;
+            if (_options.ClosedNet)
+            {
+                session.PlayerJoined += p => lobby.RequestCharacter(p.LobbyId, p.HeroSlot);
+            }
         }
 
         net.Start();
@@ -97,8 +101,11 @@ public sealed class ServerHost
             session.PlayerCount,
             host._options.MaxPlayers,
             session.Flags,
-            ProtocolVersion.Check(),
+            ProtocolVersion.Check(host._options.GameVersion),
             host._options.LobbyChannel);
+
+        public void CharacterReceived(int lobbyId, int block, byte[] data) =>
+            host.Post(() => session.OnLobbyCharacter(lobbyId, block, data));
 
         public void KickByLobbyId(int lobbyId, string reason) => host.Post(() => session.KickByLobbyId(lobbyId, reason));
 

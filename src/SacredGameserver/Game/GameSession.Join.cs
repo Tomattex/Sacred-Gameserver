@@ -73,6 +73,7 @@ public sealed partial class GameSession
         player.HeroClass = contact.HeroClass;
         player.HeroSlot = contact.HeroSlot;
         player.Hero = contact.Hero.ToArray();
+        player.Contact = contact;
         player.State = PlayerState.Approved;
         player.PasswordAccepted = Password.Length == 0;
         PlayerCount++;
@@ -81,6 +82,8 @@ public sealed partial class GameSession
         if (!Players.Any(p => p.IsHost && p.IsReady))
         {
             player.IsHost = true;
+            // The host's hero decides whether the session is hardcore (0x4EBD5D).
+            _hardcore = contact.Hardcore;
             flags |= WelcomeHost;
             Log.Info($"{player} is host");
         }

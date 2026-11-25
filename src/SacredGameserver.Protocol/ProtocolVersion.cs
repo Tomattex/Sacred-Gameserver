@@ -8,6 +8,9 @@ namespace SacredGameserver.Protocol;
 public static class ProtocolVersion
 {
     public const int SacredGold = 2028;
+
+    /// <summary>SacredClosedNet.exe, the client for the lobby's Closed Net.</summary>
+    public const int SacredClosedNet = 2025;
     public const int TinCatBuild = 28;
 
     public static ushort Check(int gameVersion = SacredGold, int tinCatBuild = TinCatBuild) =>

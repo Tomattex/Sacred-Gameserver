@@ -43,6 +43,9 @@ public sealed class Player
     public bool PasswordAccepted { get; set; }
     public byte[] Hero { get; set; } = [];
 
+    /// <summary>The accepted first contact.</summary>
+    public FirstContact? Contact { get; set; }
+
     /// <summary>Bit n-1 set: chat from player n is ignored.</summary>
     public uint ChatIgnoreMask { get; set; }
 

@@ -15,6 +15,9 @@ public interface ILobbySession
     void KickByLobbyId(int lobbyId, string reason);
     void Announce(string text);
     void LobbyShutdown(string text);
+
+    /// <summary>A player's public data block from the lobby (SendPublicData), e.g. a Closed Net character.</summary>
+    void CharacterReceived(int lobbyId, int block, byte[] data);
 }
 
 /// <summary>
@@ -92,6 +95,24 @@ public sealed class LobbyClient : IAsyncDisposable
         {
             Enqueue(LobbyMessageType.UserLeftServer, BitConverter.GetBytes(lobbyId));
         }
+    }
+
+    /// <summary>
+    /// Asks the lobby for a player's character (ServerRequestsClientsPublicData {i32 permId, i16 block, i32 offset,
+    /// i32 length}, 0x48CCC0); the lobby answers with SendPublicData. The original has the request but never
+    /// makes it.
+    /// </summary>
+    public void RequestCharacter(int lobbyId, int block)
+    {
+        if (lobbyId <= 0 || block is < 1 or > 8 || !_loggedIn)
+        {
+            return;
+        }
+        var body = new byte[14];
+        BinaryPrimitives.WriteInt32LittleEndian(body, lobbyId);
+        BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(4), (short)block);
+        Enqueue(LobbyMessageType.ServerRequestsClientsPublicData, body);
+        Log.Info($"Asked the lobby for the character of lobby id {lobbyId}, block {block}");
     }
 
     private static byte[] UserJoined(int lobbyId, int block, bool reannounce)
@@ -247,6 +268,18 @@ public sealed class LobbyClient : IAsyncDisposable
                 break;
             case LobbyMessageType.ServerShutdown:
                 _session.LobbyShutdown(LobbyMessage.ReadText(payload));
+                break;
+            case LobbyMessageType.SendPublicData when payload.Length >= 18:
+                // {i32 permId, i16 block, i32 size, i32 offset, i32 length, data}; the original queues it whole
+                // (0x48F19B) and does not join a transfer split in parts.
+                var length = BinaryPrimitives.ReadInt32LittleEndian(payload[14..]);
+                if (length < 0 || length > payload.Length - 18)
+                {
+                    Log.Warning($"Lobby public data of {length} bytes in a message of {payload.Length} ignored");
+                    break;
+                }
+                _session.CharacterReceived(BinaryPrimitives.ReadInt32LittleEndian(payload),
+                    BinaryPrimitives.ReadInt16LittleEndian(payload[4..]), payload.Slice(18, length).ToArray());
                 break;
             default:
                 Log.Debug($"Lobby message {type} ({payload.Length} bytes) ignored");

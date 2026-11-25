@@ -114,6 +114,12 @@ public static class MessageType
     /// <summary>Client to server, {u32 ref}: the player dropped the object (e.g. it unloaded the object's sector).</summary>
     public const ushort ObjectUnloaded = 0x168;
 
+    /// <summary>
+    /// Server to client: the player's character from the lobby (Closed Net), u8 preview[556], i32 zlib length, u32
+    /// plain length, zlib.
+    /// </summary>
+    public const ushort CharacterSavegame = 0x132;
+
     /// <summary>Client to server, {u32 ref, u32, u32 area}: a creature was killed.</summary>
     public const ushort Kill = 0x17D;
 
@@ -156,6 +162,7 @@ public static class MessageType
         RequestTriggers => "REQUEST_TRIGGERS",
         ClaimRefs => "CLAIM_REFS",
         ObjectUnloaded => "OBJECT_UNLOADED",
+        CharacterSavegame => "CHARACTER_SAVEGAME",
         Kill => "KILL",
         RegionKills => "REGION_KILLS",
         WorldStateRequest => "WORLD_STATE_REQUEST",

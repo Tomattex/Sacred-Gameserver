@@ -390,3 +390,32 @@ u32 length (header included), u32 0x47`. The message types and layouts are those
 It registers in channel 5 (Open Net). After every accepted first contact it sends UserJoinedServer `{i32 lobby
 id, u16 block, u16 first}` (`0x48D130`), the block being the hero's save slot (first contact +0x006), and
 UserLeftServer `{i32 lobby id}` when the player goes.
+
+### Closed Net
+
+In Closed Net the lobby keeps the characters; players use `SacredClosedNet.exe` (2.25, version check 56420),
+which after the welcome (flag 0x08) waits for its character from the server. The original only has the loading
+half, and no request for it:
+
+- Lobby SendPublicData (type 11) `{i32 lobby id, i16 block, i32 size, i32 offset, i32 length, data[length]}`
+  is queued as internal `0x029` (`0x48F19B`; one message, a transfer in parts is not joined). Its handler
+  (`0x4CB287`) ignores block 0 (a cheat counter), block 10 (the profile) and data up to 0x230 bytes (a preview
+  alone), and looks for the player with that lobby id whose first contact +0x006 is the block.
+- The data is `u8 preview[556]` (the savegame's hero summary), `i32 zlib length`, then the savegame packed like
+  `CompressMemory` (`u32 plain length`, zlib). The server loads it into the player's hero; the host's decides
+  whether the session is hardcore. Then the first contact's summary must have a level, meet the level
+  requirement (unless +0x009), be as hardcore as the session, and not be a dead hardcore hero; otherwise the
+  player is kicked with reason 3.
+- The player gets the data unchanged as `0x132`, origin 0; the client loads its hero from it.
+- The request, ServerRequestsClientsPublicData (type 19) `{i32 lobby id, i16 block, i32 offset, i32 length}`
+  (`0x48CCC0`), is never called. The Kryotek lobby answers it for blocks 1..8 with the data above, and sends
+  nothing unasked.
+- Nothing saves a character: there is no sender of ReceiveClientPublicDataFromServer (type 18), and no client
+  uploads its savegame. A savegame (`.pax`) is a 0x100-byte header, a table of 12-byte chunk entries `{u32 type,
+  i32 offset, i32 length}` and the chunks, some zlib-packed behind a 32-byte header (`0xBAADC0DE`, length). The
+  hero inventories (chunks `0xCA`, `0xCB`) are what the client uploads with `0x122`; the hero itself (`0xC7`:
+  sector, x, y, layer, then the object data) is serialized differently from the object messages; the explored
+  map (`0xCD`) never goes over the network.
+
+With `--closed-net` this server asks the lobby for each joining player's character (type 19, offset and length 0)
+and handles the answer as above.
