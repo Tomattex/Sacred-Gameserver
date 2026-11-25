@@ -52,6 +52,15 @@ public class ConfigTests
     }
 
     [Fact]
+    public void ClosedNetKeepsTheGoldVersionUnlessToldOtherwise()
+    {
+        var env = new Dictionary<string, string?>();
+        Assert.Equal(2028, ConfigLoader.Load(["--closed-net", "--internet", "--lobby-host=lobby"], env).GameVersion);
+        Assert.Equal(2025, ConfigLoader.Load(["--client-version=2.25"], env).GameVersion);
+        Assert.Throws<ConfigException>(() => ConfigLoader.Load(["--client-version=new"], env));
+    }
+
+    [Fact]
     public void UnknownOptionsAreErrors()
     {
         Assert.Throws<ConfigException>(() => ConfigLoader.Load(["--nmae=typo"], new Dictionary<string, string?>()));

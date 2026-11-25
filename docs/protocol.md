@@ -393,8 +393,8 @@ UserLeftServer `{i32 lobby id}` when the player goes.
 
 ### Closed Net
 
-In Closed Net the lobby keeps the characters; players use `SacredClosedNet.exe` (2.25, version check 56420),
-which after the welcome (flag 0x08) waits for its character from the server. The original only has the loading
+In Closed Net the lobby keeps the characters. The client, Gold 2.28 or `SacredClosedNet.exe` (2.25, version check
+56420), waits after the welcome (flag 0x08) for its character from the server. The original only has the loading
 half, and no request for it:
 
 - Lobby SendPublicData (type 11) `{i32 lobby id, i16 block, i32 size, i32 offset, i32 length, data[length]}`

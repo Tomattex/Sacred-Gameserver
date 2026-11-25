@@ -77,9 +77,10 @@ The console accepts `status`, `kick <slot>`, `say <text>` and `quit`. SIGTERM an
 To register at a lobby: `--internet --lobby-host=<host> --lobby-port=7066` (or `NETWORK_INTERNET : 1` and
 `NETWORK_LOBBY` in `Gameserver.cfg`). The session is listed in the lobby's Open Net channel.
 
-Closed Net: `--closed-net --lobby-channel=<n>` takes `SacredClosedNet.exe` clients (2.25) and loads their
-characters from the lobby; nothing is saved back yet. The Kryotek lobby numbers its channels from 0 on the wire:
-its `config.toml` channel `Id = n` is `--lobby-channel=<n-1>`.
+Closed Net: `--closed-net --lobby-channel=<n>` loads the players' characters from the lobby; nothing is saved
+back yet. The Kryotek lobby numbers its channels from 0 on the wire: its `config.toml` channel `Id = n` is
+`--lobby-channel=<n-1>`. Players need the server's game version, 2.28 unless `--client-version` says otherwise
+(`SacredClosedNet.exe`, which the Kryotek lobby offers, is 2.25).
 
 ## Recording the original
 

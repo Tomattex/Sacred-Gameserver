@@ -166,6 +166,9 @@ public static class ConfigLoader
             case "closed-net":
                 o.ClosedNet = Bool(key, value);
                 break;
+            case "client-version":
+                o.GameVersion = Version(key, value);
+                break;
             case "player-data":
                 o.PlayerData = Int(key, value);
                 break;
@@ -231,6 +234,20 @@ public static class ConfigLoader
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)
             ? n
             : throw new ConfigException($"{key}: '{value}' is not a number");
+
+    /// <summary>A game version, "2.28" or 2028.</summary>
+    private static int Version(string key, string value)
+    {
+        var parts = value.Split('.');
+        if (parts.Length == 2 && int.TryParse(parts[0], out var major) && int.TryParse(parts[1], out var minor) &&
+            minor is >= 0 and < 100)
+        {
+            return major * 1000 + minor;
+        }
+        return int.TryParse(value, out var number) && number > 0
+            ? number
+            : throw new ConfigException($"{key}: '{value}' is not a game version like 2.28");
+    }
 
     private static bool Bool(string key, string value) => value.ToLowerInvariant() switch
     {

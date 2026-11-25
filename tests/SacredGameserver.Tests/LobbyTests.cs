@@ -115,7 +115,6 @@ public class LobbyTests
             var client = await FakeClient.ConnectAsync(server.Port);
             var body = FakeClient.FirstContactBody($"Player {lobbyId}");
             BinaryPrimitives.WriteInt32LittleEndian(body, lobbyId);
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ProtocolVersion.Check(ProtocolVersion.SacredClosedNet));
             body[6] = heroSlot;
             body[FirstContact.HeroOffset + 0xF3] = (byte)(hardcore ? 1 : 0);
             await client.SendAsync(GameMessage.Create(MessageType.FirstContact, body));

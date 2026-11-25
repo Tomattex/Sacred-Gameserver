@@ -9,8 +9,8 @@ public static class ProtocolVersion
 {
     public const int SacredGold = 2028;
 
-    /// <summary>SacredClosedNet.exe, the client for the lobby's Closed Net.</summary>
-    public const int SacredClosedNet = 2025;
+    /// <summary>Sacred Underworld 2.25, e.g. the SacredClosedNet.exe the Kryotek lobby offers.</summary>
+    public const int Sacred225 = 2025;
     public const int TinCatBuild = 28;
 
     public static ushort Check(int gameVersion = SacredGold, int tinCatBuild = TinCatBuild) =>

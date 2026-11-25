@@ -63,13 +63,13 @@ public sealed class ServerOptions
     public int LobbyChannel { get; set; } = ServerInfo.OpenNetChannel;
 
     /// <summary>
-    /// Closed Net: players come with SacredClosedNet.exe (2.25) and their characters from the lobby. Not in the
-    /// original, which only loads a character the lobby sends unasked.
+    /// Closed Net: the players' characters come from the lobby. Not in the original, which only loads a character
+    /// the lobby sends unasked.
     /// </summary>
     public bool ClosedNet { get; set; }
 
-    /// <summary>The game version clients must have: Gold, or the Closed Net client's.</summary>
-    public int GameVersion => ClosedNet ? ProtocolVersion.SacredClosedNet : ProtocolVersion.SacredGold;
+    /// <summary>The game version clients must have, as a number (2028 is 2.28).</summary>
+    public int GameVersion { get; set; } = ProtocolVersion.SacredGold;
 
     /// <summary>Player info shown in the session (NETWORK_PLAYERDATA): 0 none, 1 standard, 2 extended.</summary>
     public int PlayerData { get; set; } = 1;
