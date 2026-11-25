@@ -21,9 +21,13 @@ public class SessionTests
         await using var client = await FakeClient.ConnectAsync(server.Port);
 
         await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Seraphim")));
-        var messages = await client.ReceiveUntilAsync(MessageType.TimeSync);
+        var messages = await client.ReceiveUntilAsync(MessageType.Calendar);
+        messages.AddRange(await client.ReceiveUntilAsync(MessageType.TimeSync));
 
         // What the original sends a first player (recorded): welcome, calendar, player list, time sync, 3000 refs.
+        Assert.Equal(
+            [MessageType.Welcome, MessageType.Calendar, MessageType.PlayerList, MessageType.TimeSync],
+            messages.Select(m => m.Type));
         var welcome = messages.Single(m => m.Type == MessageType.Welcome);
         Assert.Equal(0, welcome.Origin);
         Assert.Equal(1, welcome.Body[0] & 1);
@@ -210,6 +214,9 @@ internal sealed class FakeClient : IAsyncDisposable
         }
     }
 
+    /// <summary>The server closed the connection (seen by <see cref="ReceiveForAsync"/>).</summary>
+    public bool Closed { get; private set; }
+
     /// <summary>Collects every game message that arrives within <paramref name="duration"/>.</summary>
     public async Task<List<GameMessage>> ReceiveForAsync(TimeSpan duration)
     {
@@ -222,6 +229,7 @@ internal sealed class FakeClient : IAsyncDisposable
                 var frame = await _stream.ReadAsync(cts.Token);
                 if (frame is null)
                 {
+                    Closed = true;
                     return seen;
                 }
                 if (frame.Header.Type == TinCatMessageType.CustomData &&

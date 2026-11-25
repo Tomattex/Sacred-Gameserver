@@ -27,8 +27,10 @@ public sealed class WorldCache
     private const uint DataMagic = 0xFEEDF00D;
     private const int DataHeaderSize = 27;
 
-    // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed.
-    private const uint Ethereal = 0x2;
+    // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed, 0x10000000
+    // belongs to its sector (spawned there).
+    public const uint Ethereal = 0x2;
+    public const uint SectorBound = 0x10000000;
 
     private readonly Dictionary<int, Entry> _objects = [];
 
@@ -109,7 +111,30 @@ public sealed class WorldCache
         }
     }
 
+    /// <summary>The player no longer has the object (0x168).</summary>
+    public void Unknow(int reference, int slot)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.Known &= (ushort)~Bit(slot);
+        }
+    }
+
+    public bool Contains(int reference) => _objects.ContainsKey(reference);
+
     public int OwnerOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.Owner : 0;
+
+    public void SetOwner(int reference, int slot)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.Owner = slot;
+        }
+    }
+
+    /// <summary>The object's flags (object +0x14) and sector, from its own header; 0 when it has none.</summary>
+    public (uint Flags, int Sector) FlagsAndSector(int reference) =>
+        _objects.TryGetValue(reference, out var e) && e.Header is { } h ? (h.Flags, (int)h.Sector) : (0, 0);
 
     /// <summary>The objects in the world in <paramref name="sector"/>, ethereal ones left out, by ref.</summary>
     public IEnumerable<int> InSector(int sector) => _objects

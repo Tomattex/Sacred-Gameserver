@@ -123,6 +123,75 @@ public class SectorTests
     }
 
     [Fact]
+    public async Task HeroInTheWorldShowsInTheListAndReachesTheOthers()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await JoinAsync(server, "Host");
+        await using var joiner = await JoinAsync(server, "Joiner");
+        await host.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 1, 1));
+        await host.ReceiveUntilAsync(MessageType.PlayerList);
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 2, 2));
+
+        var messages = await host.ReceiveUntilAsync(WorldCache.CreatePos);
+        var list = messages.Last(m => m.Type == MessageType.PlayerList);
+        Assert.Equal(1, list.Body[834 + 6]);
+        Assert.Equal(1, list.Body[2 * 834 + 6]);
+        Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(messages[^1].Body));
+    }
+
+    [Fact]
+    public async Task LeavingPlayerGetsItsOwnLeaveBack()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await JoinAsync(server, "Host");
+        await using var joiner = await JoinAsync(server, "Joiner");
+        await joiner.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 2, 2));
+        await joiner.ReceiveUntilAsync(MessageType.PlayerList);
+
+        await joiner.SendAsync(GameMessage.Create(MessageType.PlayerLeft, BitConverter.GetBytes(0), 2, 2));
+        var answer = await joiner.ReceiveUntilAsync(MessageType.PlayerList);
+        var left = answer.Single(m => m.Type == MessageType.PlayerLeft);
+        Assert.Equal(2, left.Origin);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(left.Body));
+        // Still connected: its record stays, no longer in the world.
+        Assert.Equal("Joiner", System.Text.Encoding.Unicode.GetString(answer[^1].Body.Slice(2 * 834 + 0x16, 12)));
+        Assert.Equal(0, answer[^1].Body[2 * 834 + 6]);
+
+        var heard = await host.ReceiveUntilAsync(MessageType.PlayerLeft);
+        Assert.Equal(2, heard[^1].Origin);
+    }
+
+    [Fact]
+    public async Task UnloadedSectorMonsterGoesToAPlayerInItsSectorOrIsDestroyed()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await JoinAsync(server, "Host");
+        await using var joiner = await JoinAsync(server, "Joiner");
+        await host.SendAsync(GameMessage.Create(0x018, BitConverter.GetBytes(100), 1, 1));
+        await joiner.SendAsync(GameMessage.Create(0x017, [], 2, 2));
+        await joiner.ReceiveUntilAsync(0x017);
+        await host.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [100], []), 1, 1));
+        await joiner.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [100], []), 2, 2));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x20, 50, 100, WorldCache.SectorBound), 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x21, 50, 300, WorldCache.SectorBound), 1, 1));
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        // The host walks away from sector 100 and drops its monster; the joiner has the sector loaded and gets it.
+        await host.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(200, 100, [200], [100]), 1, 1));
+        await host.SendAsync(GameMessage.Create(MessageType.ObjectUnloaded, BitConverter.GetBytes(0x20), 1, 1));
+        var owner = (await joiner.ReceiveUntilAsync(MessageType.ObjectOwner)).Last();
+        Assert.Equal(0x20, BinaryPrimitives.ReadInt32LittleEndian(owner.Body));
+        Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(owner.Body[4..]));
+
+        // Nobody has sector 300 loaded: that one is destroyed for those who have it.
+        await host.SendAsync(GameMessage.Create(MessageType.ObjectUnloaded, BitConverter.GetBytes(0x21), 1, 1));
+        var destroy = (await joiner.ReceiveUntilAsync(WorldCache.DestroyExit)).Last();
+        Assert.Equal(0x21, BinaryPrimitives.ReadInt32LittleEndian(destroy.Body));
+    }
+
+    [Fact]
     public async Task LowRefsAreToppedUp()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

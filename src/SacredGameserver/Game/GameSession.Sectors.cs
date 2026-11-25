@@ -108,9 +108,8 @@ public sealed partial class GameSession
     }
 
     /// <summary>
-    /// The objects in a sector for a player that just loaded it (0x4CD4E0): a _POS create for those it doesn't
-    /// have yet, a _POS update for the others. Not the player's own hero, nor the hero of a player that is not in
-    /// the world, nor objects whose owner has gone.
+    /// The objects in a sector for a player that just loaded it (0x4CD4E0). Not the player's own hero, nor the hero
+    /// of a player whose hero is not in the world, nor objects whose owner has gone.
     /// </summary>
     private void SendSector(Player player, int sector)
     {
@@ -120,18 +119,15 @@ public sealed partial class GameSession
             {
                 continue;
             }
-            if (reference <= 16 && _slots[reference] is not { State: PlayerState.InGame })
+            if (_slots[_world.OwnerOf(reference)] is not { IsReady: true } owner)
             {
                 continue;
             }
-            if (_slots[_world.OwnerOf(reference)] is not { IsReady: true })
+            if (reference <= 16 && !owner.HeroInWorld)
             {
                 continue;
             }
-            var body = _world.PositionBody(reference)!;
-            var type = _world.Knows(reference, player.Slot) ? WorldCache.UpdatePos : WorldCache.CreatePos;
-            Send(player, type, body);
-            _world.MarkKnown(reference, player.Slot);
+            SendObject(player, reference);
         }
     }
 }

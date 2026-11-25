@@ -107,6 +107,15 @@ public sealed partial class GameSession
             case MessageType.SectorChange:
                 OnSectorChange(player, message);
                 return;
+            case MessageType.HeroInWorld:
+                OnHeroInWorld(player);
+                return;
+            case MessageType.PlayerLeft or MessageType.LeaveAndClose:
+                OnLeaveRequest(player, message);
+                return;
+            case MessageType.ObjectUnloaded when body.Length >= 4:
+                OnObjectUnloaded(player, BinaryPrimitives.ReadInt32LittleEndian(body));
+                return;
         }
 
         if (VanillaIgnored.Contains(message.Type))
@@ -189,17 +198,110 @@ public sealed partial class GameSession
         }
         var moved = _world.TransferOwnership(leaving.Slot, heir.Slot);
         _refs.Claim(heir.Slot, moved);
-        Span<byte> body = stackalloc byte[8];
         foreach (var reference in moved)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(body, reference);
-            BinaryPrimitives.WriteInt32LittleEndian(body[4..], heir.Slot);
-            Broadcast(MessageType.ObjectOwner, body, GameMessage.ServerOrigin, p => p.State == PlayerState.InGame);
+            SetOwner(reference, heir);
         }
         if (moved.Count > 0)
         {
             Log.Info($"Transferred {moved.Count} objects from #{leaving.Slot} to {heir}");
         }
+    }
+
+    /// <summary>
+    /// 0x00F, empty: the player's hero is in the world (0x4CA1E1). The player list shows it (record +6), and the
+    /// other players whose hero is in the world get the hero.
+    /// </summary>
+    private void OnHeroInWorld(Player player)
+    {
+        player.HeroInWorld = true;
+        SendPlayerList();
+        foreach (var p in Players.Where(p => p != player && p.IsReady && p.HeroInWorld))
+        {
+            SendObject(p, player.Slot);
+        }
+    }
+
+    /// <summary>
+    /// 0x150 / 0x01C {u32 reason}: the player leaves the game (0x4CA4F9). A client that sends 0x150 waits for its own
+    /// 0x150 back (and gets the player list after it), then closes the connection itself; 0x01C is closed by the
+    /// server, and the others are told without the leaver.
+    /// </summary>
+    private void OnLeaveRequest(Player player, GameMessage message)
+    {
+        var reason = message.Body.Length >= 4 ? BinaryPrimitives.ReadInt32LittleEndian(message.Body) : 0;
+        Log.Info($"{player} leaves the game (reason {reason})");
+        if (message.Type == MessageType.LeaveAndClose)
+        {
+            Leave(player, reason, requested: false);
+            RemovePlayer(player, "left the game", notifyConnection: true);
+            return;
+        }
+        Leave(player, reason, requested: true);
+        SendPlayerList();
+        Send(player, MessageType.PlayerList, _lastPlayerList);
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// 0x168 {u32 ref}: the player dropped the object, e.g. a monster of a sector it unloaded (0x4C4FE6). If it was
+    /// the owner, the object goes to the first player with the object's sector loaded (an object that belongs to
+    /// its sector) or in the world (any other object); with nobody to take it, it is destroyed: 0x167 to the
+    /// players that have it, and the server's copy goes.
+    /// </summary>
+    private void OnObjectUnloaded(Player player, int reference)
+    {
+        if (!_world.Contains(reference))
+        {
+            return;
+        }
+        _world.Unknow(reference, player.Slot);
+        if (_world.OwnerOf(reference) != player.Slot)
+        {
+            return;
+        }
+        var (flags, sector) = _world.FlagsAndSector(reference);
+        Player? heir = null;
+        if ((flags & WorldCache.Ethereal) == 0)
+        {
+            heir = (flags & WorldCache.SectorBound) != 0
+                ? SectorMap.IsValid(sector) ? _slots[_sectors.FirstPlayer(sector)] : null
+                : Players.FirstOrDefault(p => p != player && p.State == PlayerState.InGame);
+        }
+        if (heir is not null)
+        {
+            SetOwner(reference, heir);
+            return;
+        }
+        // 0x4CE3B0; the original sends 0x166 instead for some object types.
+        Broadcast(WorldCache.DestroyExit, BitConverter.GetBytes(reference), GameMessage.ServerOrigin,
+            p => _world.Knows(reference, p.Slot));
+        _world.Remove(reference);
+    }
+
+    /// <summary>setObjectOwner (0x4D6950): every player in the world learns it from 0x171 {u32 ref, u32 owner}.</summary>
+    private void SetOwner(int reference, Player owner)
+    {
+        _world.SetOwner(reference, owner.Slot);
+        Span<byte> body = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+        BinaryPrimitives.WriteInt32LittleEndian(body[4..], owner.Slot);
+        Broadcast(MessageType.ObjectOwner, body, GameMessage.ServerOrigin, p => p.State == PlayerState.InGame);
+    }
+
+    /// <summary>
+    /// Sends one object to a player (0x4CDA80): a _POS create if the player doesn't have it yet, otherwise a _POS
+    /// update, with origin 0.
+    /// </summary>
+    private void SendObject(Player player, int reference)
+    {
+        if (_world.PositionBody(reference) is not { } body)
+        {
+            return;
+        }
+        var type = _world.Knows(reference, player.Slot) ? WorldCache.UpdatePos : WorldCache.CreatePos;
+        Send(player, type, body);
+        _world.MarkKnown(reference, player.Slot);
     }
 
     /// <summary>Sends a player who entered a running world every object the others created.</summary>

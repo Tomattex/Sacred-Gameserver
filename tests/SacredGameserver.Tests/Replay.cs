@@ -45,6 +45,11 @@ internal static class Replay
                 lock (log)
                 {
                     log.AddRange(messages.Select(m => Line(clock.ElapsedMilliseconds, "out", m.Type, m.Origin, m.Body)));
+                    if (client.Closed)
+                    {
+                        log.Add(JsonSerializer.Serialize(new { t = clock.ElapsedMilliseconds, d = "close" }));
+                        return;
+                    }
                 }
                 if (messages.Count == 0 && clock.ElapsedMilliseconds > sent[^1].Time - sent[0].Time + 3000)
                 {
@@ -58,6 +63,10 @@ internal static class Replay
             if (due > 0)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(due));
+            }
+            if (client.Closed)
+            {
+                break;
             }
             await client.SendAsync(GameMessage.Create(m.Type, m.Body, m.Origin, m.Sender));
             lock (log)

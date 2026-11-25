@@ -25,6 +25,9 @@ public static class MessageType
     /// <summary>Server to client, empty: the player is no longer the host.</summary>
     public const ushort NoLongerHost = 0x00E;
 
+    /// <summary>Client to server, empty: the player's hero is in the world.</summary>
+    public const ushort HeroInWorld = 0x00F;
+
     /// <summary>Client to server, the first message on a connection: version, lobby id, data checksums, hero.</summary>
     public const ushort FirstContact = 0x010;
 
@@ -42,6 +45,9 @@ public static class MessageType
 
     /// <summary>Server to client: the state of all 16 player slots (0x3762 bytes).</summary>
     public const ushort PlayerList = 0x01B;
+
+    /// <summary>Client to server, {u32 reason}: leave the game; the server closes the connection.</summary>
+    public const ushort LeaveAndClose = 0x01C;
 
     /// <summary>
     /// Server to client, empty: the player simulated the sector it came from and walked into one that someone else
@@ -87,7 +93,10 @@ public static class MessageType
     /// </summary>
     public const ushort SectorChange = 0x148;
 
-    /// <summary>Server to client, {u32 reason} in the leaving player's name: 8 kicked, 9 connection lost.</summary>
+    /// <summary>
+    /// {u32 reason} in the leaving player's name: 8 kicked, 9 connection lost. A client sends it to leave the game
+    /// and waits for its own 0x150 back.
+    /// </summary>
     public const ushort PlayerLeft = 0x150;
 
     /// <summary>Server to client, empty, origin the new player: a player joined.</summary>
@@ -101,6 +110,9 @@ public static class MessageType
 
     /// <summary>Client: {u32 refs[]} it uses already (a savegame's objects).</summary>
     public const ushort ClaimRefs = 0x155;
+
+    /// <summary>Client to server, {u32 ref}: the player dropped the object (e.g. it unloaded the object's sector).</summary>
+    public const ushort ObjectUnloaded = 0x168;
 
     /// <summary>Server to client: {u32 ref, u32 owner slot}, the player that simulates the object now.</summary>
     public const ushort ObjectOwner = 0x171;
@@ -118,7 +130,9 @@ public static class MessageType
         FirstContact => "FIRSTCONTACT",
         Welcome => "WELCOME",
         Password => "PASSWORD",
+        HeroInWorld => "HERO_IN_WORLD",
         PlayerList => "PLAYER_LIST",
+        LeaveAndClose => "LEAVE_AND_CLOSE",
         SectorMasterLost => "SECTOR_MASTER_LOST",
         SectorMaster => "SECTOR_MASTER",
         SectorChange => "SECTOR_CHANGE",
@@ -132,6 +146,7 @@ public static class MessageType
         RequestRefs => "REQUEST_REFS",
         RequestTriggers => "REQUEST_TRIGGERS",
         ClaimRefs => "CLAIM_REFS",
+        ObjectUnloaded => "OBJECT_UNLOADED",
         KickQuietly => "KICK_QUIETLY",
         Kick => "KICK",
         _ => $"0x{type:X3}",

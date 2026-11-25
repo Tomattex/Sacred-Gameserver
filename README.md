@@ -28,15 +28,16 @@ Not yet:
 - The original's own object model: it rebuilds every object and serializes it with its own changes (a few
   flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
   that copy; this server passes on the data the owner sent, to every player in the world.
-- Native handling of most of the 183 message types the original processes; they are relayed for now
+- Native handling of most of the 183 message types the original processes; they are relayed for now. One a
+  replayed session shows missing: `0x17D`, which the original answers with `0x17E` from creature group counters
 - Closed Net: characters stored at the lobby, loaded and saved by the server
 - Trade validation and the original's cheat checks
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
 [docs/protocol.md](docs/protocol.md)), and so is a recording of a real client loading the world (`--capture`,
-replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. Tried with a real client only as
-far as loading the world.
+replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. A real client has joined it and
+played alone.
 
 ## Building
 

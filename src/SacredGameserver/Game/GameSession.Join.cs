@@ -69,7 +69,7 @@ public sealed partial class GameSession
         PlayerCount++;
 
         byte flags = 0;
-        if (!Players.Any(p => p.IsHost))
+        if (!Players.Any(p => p.IsHost && p.IsReady))
         {
             player.IsHost = true;
             flags |= WelcomeHost;
@@ -89,6 +89,7 @@ public sealed partial class GameSession
         Send(player, MessageType.Welcome, welcome);
         Log.Info($"Player {player} approved");
 
+        // The original queues it from its network thread (0x4EC10E), so it lands anywhere among the next few.
         SendCalendar(player);
         if (player.PasswordAccepted)
         {
@@ -196,7 +197,7 @@ public sealed partial class GameSession
 
         for (var slot = 1; slot <= 16; slot++)
         {
-            if (_slots[slot] is not { IsReady: true } p)
+            if (_slots[slot] is not { State: not PlayerState.Connected } p)
             {
                 continue;
             }
@@ -205,8 +206,7 @@ public sealed partial class GameSession
                 BinaryPrimitives.ReadUInt32BigEndian(p.EndPoint.Address.MapToIPv4().GetAddressBytes()));
             r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
             r[0x05] = p.Unknown6;
-            // +0x06 is a flag of the original's player record (+0x7A and not +0x7D) not identified yet; it does
-            // not change when a player enters the world.
+            r[0x06] = (byte)(p.HeroInWorld && p.State != PlayerState.Leaving ? 1 : 0);
             r[0x07] = (byte)(p.IsHost ? 1 : 0);
             BinaryPrimitives.WriteUInt32LittleEndian(r[0x0C..], p.DataFlow);
             BinaryPrimitives.WriteInt32LittleEndian(r[0x12..], p.LobbyId);

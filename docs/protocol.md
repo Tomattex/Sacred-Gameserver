@@ -122,8 +122,8 @@ type falls into a handler that only logs the message.
    `0x043` is answered with `0x044 {its two dwords, u32 server time}`; the round trip is measured from `0x044`.
    The host also gets 3000 object refs (`0x153`) right away.
 
-Recorded from the original for a first player (no password): `0x011`, `0x01B`, `0x043`, `0x153` (3000 refs), and
-at some point `0x00B`.
+Recorded from the original for a first player (no password): `0x011`, `0x01B`, `0x043`, `0x153` (3000 refs),
+and `0x00B` somewhere among them: the network thread queues it (`0x4EC10E`) for the main loop.
 8. When a player is accepted, every other player gets an empty `0x151` in the new player's name.
 9. `0x016` (host) / `0x015` (player): started the game and loading the world (`0x4C9ABD`). The host's start sets
    the session flag 0x10000 (starting) and is passed on to the others; a player's is not.
@@ -133,8 +133,15 @@ at some point `0x00B`.
     player gets 1000 object refs, and everyone, the host included, gets an empty `0x018` in the host's name. A
     player entering a running session sends `0x017`; the original sends it the objects of every sector
     (`UpdateSector` `0x4CD040`) and then the `0x017` back.
-12. A player leaving: the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving player's name
-    (9 connection lost, 8 kicked).
+12. Once its hero is in the world the client sends `0x00F` (empty, `0x4CA1E1`): the server sets player +0x7A,
+    which the player list shows, and sends the hero to the other players whose hero is in the world (`0x4CDA80`).
+13. A player leaving (`0x4D6AC0`): the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving
+    player's name (9 connection lost, 8 kicked). A client leaves the game by sending `0x150 {u32 reason}`
+    (`0x4CA4F9`; reason 7 is the cheat detection's): the server sets player +0x7D, does the above, sends the
+    `0x150` to the leaver as well and then the player list, in which the leaver is still listed but not in the
+    world. The client shows "Disconnecting" until it gets its own `0x150`, then closes the connection; the
+    server doesn't. `0x01C` is the same, except that the leaver is left out of the `0x150` and the server
+    closes the connection.
 
 The chat, ref, trigger, start and enter steps above, with two players, are compared message by message against a
 running original in `VanillaTests.ScenarioTranscriptsMatch`.
@@ -151,7 +158,7 @@ is the session: +0x00 u32 the server's public IPv4, +0x16 wchar[128] session nam
 | +0x000 | u32 the player's IPv4 address, host byte order |
 | +0x004 | u8 hero class (7, the Vampiress' bat form, is shown as 6) |
 | +0x005 | u8 (first contact +0x006) |
-| +0x006 | u8 in the world |
+| +0x006 | u8 hero in the world (player +0x7A, set by `0x00F`) and not leaving (+0x7D) |
 | +0x007 | u8 host |
 | +0x00C | u32 data flow |
 | +0x012 | i32 lobby id |
@@ -187,6 +194,7 @@ which players have it (object +0x3A, a bit per slot): the creator, and every pla
 | `0x169`, `0x16B` | update with position | as `0x16F` |
 | `0x11A`, `0x11B`, `0x14B` | further updates | u32 ref, u32 object type, ... |
 | `0x166`, `0x167` | destroy | u32 ref, ... |
+| `0x168` | the player dropped the object | u32 ref |
 
 The object data starts with its own header: `u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector, i32 x,
 i32 y, u8 layer`, so it carries the position also in the variants without one. Flags (object +0x14): 0x2 ethereal
@@ -200,6 +208,13 @@ OBJECT_UPDATE/POS to CREATE/_POS"). What happens next (`0x4C4D07`):
   for some players by the object's flags and owner.
 - `0x16C`, `0x169`, `0x11A`, `0x11B`: broadcast mode 6, the players that have the object.
 - `0x16D`, `0x16B`, `0x14B`: only the server's copy changes.
+
+`0x168` (`0x4C4FE6`), sent for instance for the monsters of a sector the client unloaded: the player no longer
+has the object. If it owned it, the object goes (`0x171`) to the lowest slot that has the object's sector loaded,
+for an object that belongs to its sector (flag 0x10000000, monsters a sector spawned), or to the first other
+player in the world; with nobody to take it the server destroys it (`0x4CE3B0`): `0x167 {ref}` (`0x166` for some
+object types) to the players that have it, and its copy is gone, so a player entering the sector later doesn't get
+it.
 
 The server's copy is a real object, serialized by its own code: it differs from what the owner sent in a few
 bytes (flags, applied `0x11A` updates). This server keeps the owner's last message instead.
@@ -247,12 +262,16 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 - `0x009 {u32 code}`: error answer, e.g. 0x64 for a kick request from a non-host.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
   u16 minute, u16 second}`, the rest zero. Measured on the original: it starts at 08:00 of 14.02.1370 and runs 24
-  times faster than real time. Sent on joining and with the answer to every `0x148` of a player in the world;
-  there is no timer. The original fills in more: the weather of the player's sector (sector table +4..+0x23)
+  times faster than real time. Sent on joining, with the answer to every `0x148` of a player in the world
+  (`0x4D4230`) and every 30 s to the players in the world. The original fills in more: the weather of the player's sector (sector table +4..+0x23)
   and region data.
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
+- `0x17D {u32 ref, u32, u32}` from a client, seen for creatures (`0x4C647E`): the server applies it to its copy
+  of the object and, when the object belongs to one of 32 groups (`0x632D48`, 64-byte entries, filled at run
+  time), counts the group's counter (+0x38) down and sends `0x17E {u32 counter, u32}` to the players in the
+  world. Not implemented here.
 - `0x151`, empty: a player joined (origin: that player).
 - `0x156` / `0x157 {u32 slot, u32 reason}`: the host kicks a player quietly / with a message.
 

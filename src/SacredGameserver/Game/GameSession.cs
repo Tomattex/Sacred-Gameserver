@@ -26,6 +26,14 @@ public sealed partial class GameSession
     private static readonly TimeSpan IdleWarning = TimeSpan.FromMinutes(14);
     private static readonly TimeSpan IdleKick = TimeSpan.FromMinutes(15);
 
+    /// <summary>A client that left the game closes its connection; this is how long it gets.</summary>
+    private static readonly TimeSpan LeavingTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Measured on the original: players in the world get the calendar every 30 s.</summary>
+    private static readonly TimeSpan CalendarInterval = TimeSpan.FromSeconds(30);
+
+    private long _nextCalendar = (long)CalendarInterval.TotalMilliseconds;
+
     private readonly ServerOptions _options;
     private readonly TinCatServer _net;
     private readonly DataChecksums _checksums;
@@ -214,6 +222,10 @@ public sealed partial class GameSession
             Log.Debug($"{player}: {MessageType.Name(message.Type)} before first contact ignored");
             return;
         }
+        if (player.State == PlayerState.Leaving)
+        {
+            return;
+        }
         if (message.Sender != player.Slot || !message.ChecksumValid)
         {
             Log.Warning($"{player}: {MessageType.Name(message.Type)} with sender #{message.Sender} or a bad checksum ignored");
@@ -316,6 +328,17 @@ public sealed partial class GameSession
                     p.IdleWarned = true;
                     SendSystemChat(p, "You will be kicked in one minute for being idle.");
                     break;
+                case PlayerState.Leaving when now - p.LeftAt > LeavingTimeout.TotalMilliseconds:
+                    RemovePlayer(p, "left the game", notifyConnection: true);
+                    break;
+            }
+        }
+        if (now >= _nextCalendar)
+        {
+            _nextCalendar = now + (long)CalendarInterval.TotalMilliseconds;
+            foreach (var p in Players.Where(p => p.State == PlayerState.InGame))
+            {
+                SendCalendar(p);
             }
         }
     }
@@ -327,9 +350,9 @@ public sealed partial class GameSession
         Disconnected = 9,
     }
 
+    /// <summary>Frees the player's slot; a player still in the game leaves it first.</summary>
     private void RemovePlayer(Player player, string reason, bool notifyConnection)
     {
-        var leaveReason = notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected;
         if (_slots[player.Slot] != player)
         {
             return;
@@ -344,26 +367,46 @@ public sealed partial class GameSession
         Log.Info($"Player {player} left: {reason}");
         if (player.IsReady)
         {
-            PlayerCount--;
-            // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
-            _world.Remove(player.Slot);
-            _world.Forget(player.Slot);
-            _sectors.Forget(player.Slot);
-            if (player.IsHost)
-            {
-                ChooseNewHost();
-            }
-            Broadcast(MessageType.PlayerLeft, BitConverter.GetBytes((int)leaveReason), player.Slot);
-            TransferObjects(player);
-            var released = _refs.Release(player.Slot);
-            if (released > 0)
-            {
-                Log.Debug($"Released {released} unused object refs of #{player.Slot}");
-            }
+            Leave(player, (int)(notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected), requested: false);
+        }
+        if (player.State == PlayerState.Leaving)
+        {
             SendPlayerList();
-            PlayerLeft?.Invoke(player);
             Changed?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// A player leaves the game (0x4D6AC0): the host role and its objects go to others, and every player gets
+    /// 0x150 {reason} in its name; the leaver too when it asked to leave, which is what its client waits for
+    /// before it closes the connection.
+    /// </summary>
+    private void Leave(Player player, int reason, bool requested)
+    {
+        player.State = PlayerState.Leaving;
+        player.LeftAt = Ticks;
+        PlayerCount--;
+        // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
+        _world.Remove(player.Slot);
+        _world.Forget(player.Slot);
+        _sectors.Forget(player.Slot);
+        if (player.IsHost)
+        {
+            ChooseNewHost();
+        }
+        var body = BitConverter.GetBytes(reason);
+        Broadcast(MessageType.PlayerLeft, body, player.Slot);
+        if (requested)
+        {
+            Send(player, MessageType.PlayerLeft, body, player.Slot);
+        }
+        TransferObjects(player);
+        var released = _refs.Release(player.Slot);
+        if (released > 0)
+        {
+            Log.Debug($"Released {released} unused object refs of #{player.Slot}");
+        }
+        PlayerLeft?.Invoke(player);
     }
 
     public void KickByLobbyId(int lobbyId, string reason)

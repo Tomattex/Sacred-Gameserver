@@ -13,6 +13,9 @@ public enum PlayerState
 
     /// <summary>In the world.</summary>
     InGame,
+
+    /// <summary>Has left the game (player +0x7D); the connection stays until the client closes it.</summary>
+    Leaving,
 }
 
 /// <summary>One of the 16 player slots. The slot number is also the player's hero object id.</summary>
@@ -56,6 +59,12 @@ public sealed class Player
     /// <summary>The sector the player is in, from its last 0x148 (the original reads it off the hero object).</summary>
     public int Sector { get; set; }
 
+    /// <summary>The player's hero is in the world (0x00F, player +0x7A).</summary>
+    public bool HeroInWorld { get; set; }
+
+    /// <summary>When the player left the game (<see cref="PlayerState.Leaving"/>).</summary>
+    public long LeftAt { get; set; }
+
     /// <summary>Round trip of the last time sync, in milliseconds.</summary>
     public int RoundTrip { get; set; }
 
@@ -66,7 +75,8 @@ public sealed class Player
     public List<byte[]> Outbox { get; } = [];
     public int OutboxBytes { get; set; }
 
-    public bool IsReady => State != PlayerState.Connected;
+    /// <summary>Accepted and not leaving: the player takes part in the session.</summary>
+    public bool IsReady => State is PlayerState.Approved or PlayerState.InGame;
 
     public override string ToString() => Name.Length > 0 ? $"#{Slot} {Name}" : $"#{Slot}";
 }

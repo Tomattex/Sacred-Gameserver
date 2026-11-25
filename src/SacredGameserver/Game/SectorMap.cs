@@ -49,6 +49,10 @@ public sealed class SectorMap
         return others == 0 ? 0 : BitOperations.TrailingZeroCount(others) + 1;
     }
 
+    /// <summary>The lowest slot that has the sector loaded, 0 for none.</summary>
+    public int FirstPlayer(int sector) =>
+        _players[sector] == 0 ? 0 : BitOperations.TrailingZeroCount((uint)_players[sector]) + 1;
+
     /// <summary>A player left: it has no sectors loaded and simulates none.</summary>
     public void Forget(int slot)
     {
