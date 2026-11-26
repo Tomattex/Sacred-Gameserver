@@ -142,6 +142,17 @@ public sealed class WorldCache
     public uint? TypeOf(int reference) =>
         _objects.TryGetValue(reference, out var e) ? e.TypeOverride ?? e.Header?.Type : null;
 
+    /// <summary>
+    /// The type field of the object's latest message and its object data (from 0xFEEDF00D), null for an unknown
+    /// object.
+    /// </summary>
+    public (uint Type, byte[] Data)? LatestData(int reference) =>
+        _objects.TryGetValue(reference, out var e) && e.LatestMessage is { Length: >= 8 } body
+            ? (BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(4)), e.Data.ToArray())
+            : null;
+
+    public void Clear() => _objects.Clear();
+
     /// <summary>The type the object was created with (creature +0x3B0).</summary>
     public uint? CreatedType(int reference) =>
         _objects.TryGetValue(reference, out var e) ? DataType(e.CreateType, e.CreateBody) : null;
@@ -229,6 +240,8 @@ public sealed class WorldCache
 
         private ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;
+
+        public byte[] LatestMessage => LatestBody;
 
         public ReadOnlySpan<byte> Data => LatestBody.AsSpan(HasPosition(LatestType) ? PositionHeaderSize : 8);
 

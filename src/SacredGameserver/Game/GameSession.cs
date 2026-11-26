@@ -40,7 +40,7 @@ public sealed partial class GameSession
     private readonly LevelBrackets _brackets;
     private readonly Player?[] _slots = new Player?[17];
     private readonly Dictionary<uint, Player> _byConnection = [];
-    private readonly ObjectRefs _refs = new();
+    private ObjectRefs _refs = new();
     private readonly WorldCache _world = new();
     private readonly GameCalendar _calendar = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -68,6 +68,9 @@ public sealed partial class GameSession
 
     /// <summary>Raised on the game task when an accepted player left.</summary>
     public event Action<Player>? PlayerLeft;
+
+    /// <summary>Raised on the game task with a Closed Net character to store at the lobby.</summary>
+    public event Action<Player, byte[]>? CharacterSaved;
 
     public string Password { get; private set; }
 
@@ -342,6 +345,7 @@ public sealed partial class GameSession
                     break;
             }
         }
+        CheckCharacters(now);
         if (now >= _nextCalendar)
         {
             _nextCalendar = now + (long)CalendarInterval.TotalMilliseconds;
@@ -395,6 +399,7 @@ public sealed partial class GameSession
     /// </summary>
     private void Leave(Player player, int reason, bool requested)
     {
+        SaveCharacter(player);
         player.State = PlayerState.Leaving;
         player.LeftAt = Ticks;
         PlayerCount--;
@@ -419,6 +424,32 @@ public sealed partial class GameSession
             Log.Debug($"Released {released} unused object refs of #{player.Slot}");
         }
         PlayerLeft?.Invoke(player);
+        if (!Players.Any(p => p.IsReady))
+        {
+            ResetWorld();
+        }
+    }
+
+    /// <summary>
+    /// The last player left: the session starts over, as a new one would. The original locks itself instead
+    /// (0x4D6B5B) until its operator steps in.
+    /// </summary>
+    private void ResetWorld()
+    {
+        Running = false;
+        Starting = false;
+        WorldSectors = 0;
+        _world.Clear();
+        _sectors = new SectorMap();
+        _refs = new ObjectRefs();
+        _lastTrigger = 0;
+        _worldState.Clear();
+        _regionKills = new RegionKills();
+        _hunt = new HuntLists();
+        _hardcore = false;
+        Password = _options.Password;
+        Log.Info("Nobody is left: the world starts over");
+        Changed?.Invoke();
     }
 
     public void KickByLobbyId(int lobbyId, string reason)

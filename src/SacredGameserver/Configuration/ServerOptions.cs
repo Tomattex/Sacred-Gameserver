@@ -68,6 +68,12 @@ public sealed class ServerOptions
     /// </summary>
     public bool ClosedNet { get; set; }
 
+    /// <summary>
+    /// Closed Net: every character loaded from and saved to the lobby is also written here as a .pax, so a bad save
+    /// can be undone. Null: none kept.
+    /// </summary>
+    public string? CharacterBackups { get; set; } = "characters";
+
     /// <summary>The game version clients must have, as a number (2028 is 2.28).</summary>
     public int GameVersion { get; set; } = ProtocolVersion.SacredGold;
 

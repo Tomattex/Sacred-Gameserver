@@ -410,12 +410,74 @@ half, and no request for it:
 - The request, ServerRequestsClientsPublicData (type 19) `{i32 lobby id, i16 block, i32 offset, i32 length}`
   (`0x48CCC0`), is never called. The Kryotek lobby answers it for blocks 1..8 with the data above, and sends
   nothing unasked.
-- Nothing saves a character: there is no sender of ReceiveClientPublicDataFromServer (type 18), and no client
-  uploads its savegame. A savegame (`.pax`) is a 0x100-byte header, a table of 12-byte chunk entries `{u32 type,
-  i32 offset, i32 length}` and the chunks, some zlib-packed behind a 32-byte header (`0xBAADC0DE`, length). The
-  hero inventories (chunks `0xCA`, `0xCB`) are what the client uploads with `0x122`; the hero itself (`0xC7`:
-  sector, x, y, layer, then the object data) is serialized differently from the object messages; the explored
-  map (`0xCD`) never goes over the network.
+- Nothing saves a character: no client uploads its savegame, and gameserver.exe never sends
+  ReceiveClientPublicDataFromServer (type 18). It has the writer, though: `ItemDataMgr::saveHero` (`0x46E7E0`,
+  preview builder `0x46E500`; the client's are `0x604BE0` / `0x604850`) saves a hero from the server's own copies;
+  nothing calls it.
 
-With `--closed-net` this server asks the lobby for each joining player's character (type 19, offset and length 0)
-and handles the answer as above.
+The client in a Closed Net game: after the welcome with flag 0x08 it skips its own 300-second save (`0x7F30C0`),
+drops the lobby's hero on disconnecting, and, quitting through the menu, sends `0x16B` for its hero, but without
+the object data (a client bug: 24 bytes, a heap pointer where the data should be). Otherwise it sends what a LAN
+client sends: its inventories once (`0x122`, entering the world), its hero (`0x169` entering, then `0x11B` about
+once a second while it changes), the player record `0x14F` (9940 bytes, every 31 s and on leaving).
+
+#### Savegame (.pax)
+
+A 0x100-byte header ('A', 'M', 'H', the object format version at +3, the entry count at +4), 16 table entries
+`{u32 type, i32 offset, i32 length}` and the chunks in table order: `0xC7`, `0xCA`, `0xCB`, `0xC8`, `0xC3`, `0xC4`,
+two empty entries, `0xCD`, `0xCE`, six empty. `0xC7`, `0xC8`, `0xCA`, `0xCB` and `0xCD` are packed: `{u32
+0xBAADC0DE, i32 packed length, 24 zero bytes}` and zlib at level 9 (`0x470750`), the table giving the plain
+length. `0xC4`'s entry says 0x22C, but 0x40 bytes follow. No checksums.
+
+| Chunk | Contents | Built from |
+|---|---|---|
+| `0xC7` | the hero: u32 sector, x, y, layer, then the object in save format (vfunc +0x1C) | the old one, with every field the network carries taken from the hero's messages (below) |
+| `0xCA`, `0xCB` | the two inventories (`0x45B500`): u16 id, u16 flags, ..., u16 width at +8 and height at +0xA, a grid of 12-byte cells at +0x40C, 5 weapon sets x 2 hands `{u32 item ref, ...}` at +0x100C, 10 entries of 20 bytes at +0x1084, u16[2] at +0x114C, then u32 n and n quest items `{u32, u32}`, u32 m and m scrolls `{u32}` | `0x122 {u32 id, chunk}` (id = the player's slot for `0xCA`, `0x11` for `0xCB`), then the changes below |
+| `0xC8` | u32 count, then per item u32 type and the item in save format, or u32 0: the two grids row by row, the equipment slots but 0xC, 0xD, 0x12, the mount and its slots, the weapon sets | the items' latest object data, converted (below) |
+| `0xC3` | the preview, the 556-byte summary of FIRSTCONTACT +0x18A | the old one with level, class, equipped item types, completions and deaths (from `0x14F`), +0xFA = 0x20 (Closed Net), the number of items in the grid, experience and gold |
+| `0xC4` | deaths, kills, seconds since the last death, a u16, play time (h, m, s), the creation date | `0x14F` and the old one |
+| `0xCD` | the explored map | kept: it never goes over the network |
+| `0xCE` | 100 bytes of stats | the last 100 bytes of `0x14F` |
+
+The inventories: the client uploads them once entering the world and after sorting one, and reports every
+other change; the original keeps its copies with these (`0x45C5E0` picks the inventory: id 1..16 a hero's main
+one, `0x11` the sender's second):
+
+- `0x13F {ref, cell, id}` (`0x4D37F0`): an item placed. It covers w x h cells from that one: the first
+  `{u32 ref, u8 1, u8 w, u8 h, u8 0, u32 type}`, the others `{u32 0, u8 1, u8 x, u8 y, u8 0, u32 0}` with the
+  first cell's position; refused if a cell is taken or it doesn't fit. The size (`0x404470`): 2 x 2 for type
+  0xFA7, else the type's `Pak\Weapon.pak` record +0x1C / +0x1D, else one by type class; this server has it for
+  every type of the vanilla data. Flags |= 0x10.
+- `0x13E {ref, cell, id}` (`0x4D3740`): the item covering the cell is taken out; flags |= 0x10.
+- `0x123 {id, u32 flags}`: the flags. `0x12B {id, set, hand, ref}`, `0x12C {id, set, left, right}`: weapon-set
+  items. `0x129 {id, i, a, b, 16 bytes}`, `0x12A {id, i}`: the entry `2 * i + (flags >> 1 & 1)` at +0x1084 set to
+  `{u16 a, u16 b, 16 bytes}` / cleared. `0x130 {value, index}`: u16 index of +0x114C (0: the active weapon set).
+  `0x144 {scroll}`, `0x145 {a, b}`: added to the lists unless there (`0x45B1F0`, `0x458490`).
+- `0x11E` / `0x11D {creature, slot, item}`: an item equipped / taken off (hero +0x1A4); the grid doesn't change.
+- Picking up (`0x141`) and trading (`0x198`) change no grid: the client reports the placement.
+
+The save format of an object differs from the network one (vfunc +0x20). For the hero (cCreature `0x435CF0`,
+cObject3D `0x418AC0`, cObject `0x417810`, cCreatureHero `0x445980`): three bytes of update-manager registration
+after `0xFEEDF00D` (0x81, 1, 0x32) and object +0x2C, +0x30; in cObject3D +0x5C, +0xB4, +0xC0, +0xCC and 88 bytes
+of animation state (the network has +0x98 instead); creature +0xFC and +0x150 (0x54 bytes each), +0x1F0..+0x2EC
+as one block (the network has some of its fields), 14 zero bytes, the +0x588 list; the hero's whole 0xEE-byte
+sheet at +8 (the network has some of its fields) and its +0x11A list; and, when creature +0x200 has bit 0x40,
+the enemies spotted (0x1B8 bytes and a count, as in `0x17F`). The hero's messages that carry its fields: the full
+updates (`0x169`, `0x16C`, `0x16E`, `0x16F`), `0x11A` (creature fields), `0x11B` (hero fields), `0x161`, `0x163`
+(movement), `0x162` (stopped), `0x17F` (enemies). Items: save = cObject 55 bytes (registration 0x82, 1, 0x40;
++0x2C 1 for an equipped item) and cObject3D 192 bytes, then the same modifier records with a u8 count instead of a
+u16 and one more zero dword.
+
+A savegame built this way from a recorded session, with the client's own save of it as the old one, comes out as
+the client saved it except for the hero's motion after its last update, the inventories' runtime fields and the
+items' animation state.
+
+With `--closed-net` this server asks the lobby for each joining player's character (type 19, offset and length
+0), handles the answer as above, and stores the character back (type 18 `{i32 lobby id, i16 block, i32 size, i32
+0, i32 length, data}`, the data laid out as the lobby sends it; answered with LobbyResult 12) when the player
+quits (the empty `0x16B`) or leaves, and every 5 minutes. A player without a lobby character gets `0x009 {0x6C}`
+and is dropped.
+
+The hero's attributes never go over the network: `0x11B` carries the points the player assigned (+0x1C..+0x23),
+skills, combat arts, experience, level and gold, and the client recomputes the attributes from class, level and
+points when it loads the hero (`0x585EB0`); the savegame keeps the rest of the sheet as it was loaded.

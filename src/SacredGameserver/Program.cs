@@ -95,6 +95,7 @@ internal static partial class Program
               --lobby-channel=<n>        lobby channel, 5 is Open Net
               --closed-net               characters from the lobby (Closed Net)
               --client-version=<2.28>    game version players must have
+              --character-backups=<dir>  copies of Closed Net characters, '' for none
               --game-dir=<path>          Sacred folder, for --data-check=files
               --data-check=<files|first-player|off>
               --insecure                 turn off the cheat checks

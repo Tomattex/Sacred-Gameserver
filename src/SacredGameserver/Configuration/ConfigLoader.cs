@@ -166,6 +166,9 @@ public static class ConfigLoader
             case "closed-net":
                 o.ClosedNet = Bool(key, value);
                 break;
+            case "character-backups":
+                o.CharacterBackups = value.Length == 0 ? null : value;
+                break;
             case "client-version":
                 o.GameVersion = Version(key, value);
                 break;

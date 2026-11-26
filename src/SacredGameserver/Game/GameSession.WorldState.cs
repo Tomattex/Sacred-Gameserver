@@ -10,8 +10,8 @@ public sealed partial class GameSession
     private static readonly ushort[] WorldStateTypes = [0x1B2, 0x1B4, 0x1B3, 0x1B1];
 
     private readonly Dictionary<ushort, byte[]> _worldState = [];
-    private readonly RegionKills _regionKills = new();
-    private readonly HuntLists _hunt = new();
+    private RegionKills _regionKills = new();
+    private HuntLists _hunt = new();
 
     // Announcements of a hunted creature's kill (0x4C647E): 0x1A1 {u32 type} the killer got the last one,
     // 0x19F {u32 type} one more of it, 0x19E {u32 0x10, u32 3, u32 text} a message for the others nearby.

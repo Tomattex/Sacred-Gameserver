@@ -67,6 +67,7 @@ public sealed partial class GameSession
     private void Dispatch(Player player, GameMessage message)
     {
         var body = message.Body;
+        player.Character?.Observe(message.Type, body, _world.TypeOf);
         switch (message.Type)
         {
             case MessageType.ChatPublic:
@@ -187,6 +188,17 @@ public sealed partial class GameSession
         }
         if (!CheckHeroType(message.Type, body))
         {
+            return;
+        }
+        if (message.Type == WorldCache.UpdateOther && body.Length <= 24)
+        {
+            // A Closed Net client quitting through its menu sends its hero as 0x16B, without the object data (a
+            // client bug): the time to save it.
+            Log.Debug($"{player}: 0x16B without object data for #{BinaryPrimitives.ReadInt32LittleEndian(body)}");
+            if (BinaryPrimitives.ReadInt32LittleEndian(body) == player.Slot)
+            {
+                SaveCharacter(player);
+            }
             return;
         }
         var origin = OriginOf(player, message);

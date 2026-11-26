@@ -46,6 +46,12 @@ public sealed class Player
     /// <summary>The accepted first contact.</summary>
     public FirstContact? Contact { get; set; }
 
+    /// <summary>Closed Net: waiting for the character from the lobby since this time; 0 when not waiting.</summary>
+    public long AwaitingCharacterSince { get; set; }
+
+    /// <summary>Closed Net: the character as loaded from the lobby and kept up to date, to be saved back.</summary>
+    public CharacterSave? Character { get; set; }
+
     /// <summary>Bit n-1 set: chat from player n is ignored.</summary>
     public uint ChatIgnoreMask { get; set; }
 

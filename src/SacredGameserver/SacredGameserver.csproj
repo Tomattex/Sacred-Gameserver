@@ -16,4 +16,8 @@
     <InternalsVisibleTo Include="SacredGameserver.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Game\ItemSizes.bin" LogicalName="ItemSizes.bin" />
+  </ItemGroup>
+
 </Project>

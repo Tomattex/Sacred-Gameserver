@@ -34,8 +34,8 @@ Not yet:
 - Native handling of most of the 183 message types the original processes; they are relayed for now
 - The world state (`0x1B1`..`0x1B4`): the original keeps it in its own structures and serializes them for a
   player entering the world; this server sends that player what the host uploaded
-- Closed Net: saving the characters back to the lobby (the original can't either; see
-  [docs/protocol.md](docs/protocol.md)); loading them works with `--closed-net`, untested with a real client
+- Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
+  client's own savegames, not yet in a game
 - Trades run by the server, and the item checks (the original recomputes traded items from their definitions)
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
@@ -77,8 +77,9 @@ The console accepts `status`, `kick <slot>`, `say <text>` and `quit`. SIGTERM an
 To register at a lobby: `--internet --lobby-host=<host> --lobby-port=7066` (or `NETWORK_INTERNET : 1` and
 `NETWORK_LOBBY` in `Gameserver.cfg`). The session is listed in the lobby's Open Net channel.
 
-Closed Net: `--closed-net --lobby-channel=<n>` loads the players' characters from the lobby; nothing is saved
-back yet. The Kryotek lobby numbers its channels from 0 on the wire: its `config.toml` channel `Id = n` is
+Closed Net: `--closed-net --lobby-channel=<n>` loads the players' characters from the lobby and stores them back
+when they quit or leave and every 5 minutes; a copy of each one loaded and saved goes to `characters/`
+(`--character-backups`). The Kryotek lobby numbers its channels from 0 on the wire: its `config.toml` channel `Id = n` is
 `--lobby-channel=<n-1>`. Players need the server's game version, 2.28 unless `--client-version` says otherwise
 (`SacredClosedNet.exe`, which the Kryotek lobby offers, is 2.25).
 

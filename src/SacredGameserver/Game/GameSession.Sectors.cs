@@ -19,7 +19,7 @@ public sealed partial class GameSession
     /// <summary>A client with fewer refs than this left gets <see cref="JoinerRefs"/> more with its 0x148.</summary>
     private const int LowRefs = 500;
 
-    private readonly SectorMap _sectors = new();
+    private SectorMap _sectors = new();
 
     /// <summary>
     /// 0x148: the player's view moved to other sectors (0x4C7202, 0x4CF0D0). The server sends the player the

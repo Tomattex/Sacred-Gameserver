@@ -126,6 +126,10 @@ public sealed partial class GameSession
             // Joining a running session: refs to create objects right away (0x4EC087).
             GrantRefs(player, JoinerRefs);
         }
+        if (_options.ClosedNet)
+        {
+            AwaitCharacter(player);
+        }
         PlayerJoined?.Invoke(player);
         Changed?.Invoke();
     }

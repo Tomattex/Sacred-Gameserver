@@ -62,6 +62,13 @@ public sealed class ServerHost
             if (_options.ClosedNet)
             {
                 session.PlayerJoined += p => lobby.RequestCharacter(p.LobbyId, p.HeroSlot);
+                session.CharacterSaved += (p, data) =>
+                {
+                    if (!lobby.StoreCharacter(p.LobbyId, p.HeroSlot, data))
+                    {
+                        Log.Warning($"Could not store {p}'s character at the lobby");
+                    }
+                };
             }
         }
 

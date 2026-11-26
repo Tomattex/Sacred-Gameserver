@@ -30,6 +30,13 @@ public sealed class LobbyClient : IAsyncDisposable
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan AliveInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>The most public data one lobby message carries (the Kryotek lobby's limit).</summary>
+    private const int MaxPublicData = 0x20000;
+
+    // LobbyResult codes.
+    private const int ChangePublicInfoSuccess = 5;
+    private const int ChangePublicDataSuccess = 12;
+
     private readonly string _host;
     private readonly int _port;
     private readonly ILobbySession _session;
@@ -113,6 +120,32 @@ public sealed class LobbyClient : IAsyncDisposable
         BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(4), (short)block);
         Enqueue(LobbyMessageType.ServerRequestsClientsPublicData, body);
         Log.Info($"Asked the lobby for the character of lobby id {lobbyId}, block {block}");
+    }
+
+    /// <summary>
+    /// Stores a player's character at the lobby (ReceiveClientPublicDataFromServer {i32 permId, i16 block, i32 size,
+    /// i32 offset, i32 length, data}); the data has the layout the lobby sends: preview, i32 zlib length, u32 plain
+    /// length, zlib. The lobby answers with a LobbyResult. Returns false when not registered.
+    /// </summary>
+    public bool StoreCharacter(int lobbyId, int block, ReadOnlySpan<byte> data)
+    {
+        if (lobbyId <= 0 || block is < 1 or > 8 || !_loggedIn)
+        {
+            return false;
+        }
+        if (data.Length > MaxPublicData)
+        {
+            Log.Error($"Character of lobby id {lobbyId} is {data.Length} bytes, over the lobby's {MaxPublicData}");
+            return false;
+        }
+        var body = new byte[18 + data.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(body, lobbyId);
+        BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(4), (short)block);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(6), data.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(14), data.Length);
+        data.CopyTo(body.AsSpan(18));
+        Enqueue(LobbyMessageType.ReceiveClientPublicDataFromServer, body);
+        return true;
     }
 
     private static byte[] UserJoined(int lobbyId, int block, bool reannounce)
@@ -249,10 +282,16 @@ public sealed class LobbyClient : IAsyncDisposable
                 UpdateInfo();
                 break;
             case LobbyMessageType.LobbyResult when payload.Length >= 4:
+                // {i32 result, i32 action}: 0 ok, 5 public info changed, 12 public data (a character) stored.
                 var result = BinaryPrimitives.ReadInt32LittleEndian(payload);
-                if (result != 0)
+                var action = payload.Length >= 8 ? BinaryPrimitives.ReadInt32LittleEndian(payload[4..]) : 0;
+                if (result == ChangePublicDataSuccess)
                 {
-                    Log.Warning($"Lobby answered with result {result}");
+                    Log.Info("The lobby stored the character");
+                }
+                else if (result is not (0 or ChangePublicInfoSuccess))
+                {
+                    Log.Warning($"Lobby answered {(LobbyMessageType)action} with result {result}");
                 }
                 break;
             case LobbyMessageType.Kick:
