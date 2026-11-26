@@ -13,3 +13,4 @@ TestResults/
 # Runtime output of a local server run
 *.log
 data/
+characters/
