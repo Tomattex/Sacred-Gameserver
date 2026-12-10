@@ -347,6 +347,7 @@ public sealed partial class GameSession
             }
         }
         CheckCharacters(now);
+        CheckTradeRequests(now);
         if (now >= _nextCalendar)
         {
             _nextCalendar = now + (long)CalendarInterval.TotalMilliseconds;
@@ -400,6 +401,7 @@ public sealed partial class GameSession
     /// </summary>
     private void Leave(Player player, int reason, bool requested)
     {
+        EndTrade(player);
         SaveCharacter(player);
         player.State = PlayerState.Leaving;
         player.LeftAt = Ticks;

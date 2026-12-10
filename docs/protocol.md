@@ -368,6 +368,34 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
   6. `0x142` with the same body to the other players that have the item.
 
   All of these but `0x171` keep the message's origin. There is no distance check and no check of the owner.
+- Trades, `0x198 {u32 partner slot, u32 step, ...}` (`0x4C850E`). A client drops a `0x198` whose origin isn't the
+  slot in its first dword, so the server writes the other player into both, and sends its answers `{u32 other, u32
+  step}` with that origin. Each player has a state (idle, 1 requested, 3 trading, 2 accepted the offers, 4 can't take
+  the partner's items), the partner, the request's time, the gold and up to 35 item refs offered, and the trade grid
+  (0x1AC bytes). A partner not in the world closes the sender's trade: `{partner, 0x31}`, and the partner, if
+  connected, gets the message with 0 in both. Steps (S the sender, P the partner; "passed on" means to P with S in
+  both; a step in the wrong state is ignored):
+  - `0x20` request: S busy: ignored; P not idle: S gets `0x24`; else S is 1 and the request is passed on. Unanswered
+    for 10 s, the server acts as if S sent `{P, 0x23}`.
+  - `0x21` accept, from P of a request in state 1: both trade (3), offers cleared, each gets `0x25`.
+  - `0x22` cancel, in state 1: S idle, gets `0x31`; P gets the message with 0 in both.
+  - `0x23` timeout, in state 1: S idle; S and P get the message with 0 in both.
+  - `0x26 {u32 n, u32 refs[n], grid}` items and `0x27 {u32 gold}`, S trading and P not idle or requesting: the offer
+    is S's. Items: P is back to trading if P's inventory takes them, else 4; S gets `0x2A` / `0x2C`, P `0x2B` /
+    `0x2D`; passed on. Gold: an acceptance of P is withdrawn (S gets `0x2A`); passed on.
+  - `0x28` accept the offers, S trading: S is 2, gets `0x29`; passed on. Both 2: the trade ends. With nothing offered
+    each gets `0x31`; else each gets `{other, 0x2F, u32 gold received, u32 gold given, the other's grid, u32 0}`
+    (0x1C0 bytes). Before that the original runs CheckItem on the last accepter's items (repaired ones go out as
+    `0x16A`, a cheated one ends the trade without a word).
+  - `0x2A` withdraw the acceptance, S at 2: S trading, gets `0x2B`; passed on.
+  - `0x2E` recheck S's inventory, S at 2..4: S gets `0x2D` / `0x29` / `0x2B` by its state (4, 2, 3), P `0x2C` /
+    `0x28` / `0x2A`.
+  - `0x30` exit, S at 2..4: both idle with nothing offered, each gets `0x31`.
+
+  A player leaving the game closes the trade of a partner trading with it (`{leaver, 0x31}`). Items change hands
+  afterwards: the giving client has the server send each item to the partner (`0x19C`), the receiving one asks for
+  it (`0x172`) and places it (`0x13F`); gold travels in the hero's own update. This server keeps no inventories:
+  offered items always fit (state 4, `0x2C` and `0x2D` never happen), and it runs no CheckItem.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
   up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, ...). The server parses them into its own state and passes
   nothing on. A client entering the world asks for the state with `0x1B5` (empty, `0x4C4C86`) and gets the four

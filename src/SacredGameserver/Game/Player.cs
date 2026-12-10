@@ -77,6 +77,8 @@ public sealed class Player
     /// <summary>When the player left the game (<see cref="PlayerState.Leaving"/>).</summary>
     public long LeftAt { get; set; }
 
+    public Trade Trade { get; } = new();
+
     /// <summary>Round trip of the last time sync, in milliseconds.</summary>
     public int RoundTrip { get; set; }
 

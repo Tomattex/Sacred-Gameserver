@@ -199,6 +199,9 @@ public sealed partial class GameSession
             case PickUp:
                 OnPickUp(player, message);
                 return;
+            case TradeMessage:
+                OnTrade(player, body);
+                return;
             case 0x172:
                 OnRequestOwner(player, body);
                 return;

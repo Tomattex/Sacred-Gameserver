@@ -22,6 +22,7 @@ Early. What works:
   have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
   host handover, ignoring a player's chat) are answered here
 - Parties: joining, invitations, leaving, the leader; party messages reach the members
+- Trades between players, run by the server as the original does: requests, offers, acceptance, the result
 - Kills and pickups: region kill counters, and the quests' lists of creatures to hunt and items to collect with
   their announcements; picking up an item makes it the picker's, a carried one is refused
 - The original's cheat checks: the level requirement of the session's difficulty, heroes changing type; off with
@@ -40,7 +41,8 @@ Not yet:
   player entering the world; this server sends that player what the host uploaded
 - Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
   client's own savegames, not yet in a game
-- Trades run by the server, and the item checks (the original recomputes traded items from their definitions)
+- The item checks: whether a trade's items fit the partner's inventory, and CheckItem (the original recomputes
+  placed and traded items from their definitions)
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
