@@ -15,4 +15,10 @@ public static class ObjectTypes
     ];
 
     public static bool IsCreature(uint type) => Creatures.Any(r => type >= r.First && type <= r.Last);
+
+    /// <summary>The heroes, creatures of kind 1 (0x402120; read from a running original).</summary>
+    public static bool IsHero(uint type) => type is >= 1 and <= 9;
+
+    /// <summary>The horses, creatures of kind 4 (0x4021C0; read from a running original).</summary>
+    public static bool IsHorse(uint type) => type is 201 or 261 or >= 550 and <= 558;
 }

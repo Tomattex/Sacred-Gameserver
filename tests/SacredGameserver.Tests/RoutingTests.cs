@@ -227,6 +227,70 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task OnlyTheOwnerDestroysAndAWornItemCostsTheWearer()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        foreach (var item in new[] { 0x40, 0x41 })
+        {
+            await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(item, 1757, 100), 1, 1));
+        }
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        // Not the joiner's: it only drops it. The host's: the joiner, which has it no more, isn't told either.
+        await joiner.SendAsync(GameMessage.Create(WorldCache.DestroyExit, BitConverter.GetBytes(0x40), 2, 2));
+        Assert.DoesNotContain(await host.ReceiveForAsync(Quiet), m => m.Type == WorldCache.DestroyExit);
+        await host.SendAsync(GameMessage.Create(WorldCache.DestroyExit, BitConverter.GetBytes(0x40), 1, 1));
+        Assert.DoesNotContain(await joiner.ReceiveForAsync(Quiet), m => m.Type == WorldCache.DestroyExit);
+
+        // The host wears 0x41 and destroys it: kicked with reason 14.
+        var equip = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(equip, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(equip.AsSpan(4), 3);
+        BinaryPrimitives.WriteInt32LittleEndian(equip.AsSpan(8), 0x41);
+        await host.SendAsync(GameMessage.Create(0x11E, equip, 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.DestroyExit, BitConverter.GetBytes(0x41), 1, 1));
+        var kick = (await host.ReceiveUntilAsync(MessageType.Kick)).Last();
+        Assert.Equal(14, BinaryPrimitives.ReadInt32LittleEndian(kick.Body));
+    }
+
+    [Fact]
+    public async Task ALeavingPlayersObjectsAreDestroyedOrGoToTheHost()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await joiner.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [300], []), 2, 2));
+        await joiner.ReceiveUntilAsync(MessageType.SectorChange);
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        // Worn, in the inventory, bound to a sector only the joiner has, bound to one the host has too.
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x50, 1757, 100), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x51, 1757, 100), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x52, 50, 300, WorldCache.SectorBound), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x53, 50, 100, WorldCache.SectorBound), 2, 2));
+        var equip = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(equip, 2);
+        BinaryPrimitives.WriteInt32LittleEndian(equip.AsSpan(8), 0x50);
+        await joiner.SendAsync(GameMessage.Create(0x11E, equip, 2, 2));
+        var setItem = new byte[12];
+        BinaryPrimitives.WriteInt32LittleEndian(setItem, 0x51);
+        BinaryPrimitives.WriteInt32LittleEndian(setItem.AsSpan(8), 2);
+        await joiner.SendAsync(GameMessage.Create(0x13F, setItem, 2, 2));
+        await host.ReceiveUntilAsync(0x11E);
+
+        await joiner.SendAsync(GameMessage.Create(MessageType.PlayerLeft, new byte[4], 2, 2));
+        var told = (await host.ReceiveUntilAsync(MessageType.PlayerLeft))
+            .Where(m => m.Type is 0x166 or 0x167 or 0x171 or 0x150)
+            .Select(m => $"{m.Type:X3} {BinaryPrimitives.ReadInt32LittleEndian(m.Body):X}");
+        Assert.Equal(["167 50", "166 2", "167 51", "167 52", "171 53", "150 0"], told);
+    }
+
+    [Fact]
     public async Task AskingForAnObjectMakesThePlayerItsOwner()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

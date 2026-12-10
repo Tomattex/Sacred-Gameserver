@@ -205,6 +205,15 @@ public sealed partial class GameSession
             case 0x17A:
                 OnFightDamage(player, message);
                 return;
+            case WorldCache.Destroy or WorldCache.DestroyExit:
+                OnDestroy(player, message);
+                return;
+            case SetItem or DeleteItem:
+                OnInventoryItem(message.Type, body);
+                return;
+            case 0x11D:
+                OnUnequip(player, message);
+                return;
             case 0x17F:
                 OnEnemiesSpotted(player, body);
                 return;
@@ -235,7 +244,7 @@ public sealed partial class GameSession
         {
             return;
         }
-        if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) || WorldCache.IsDestroy(message.Type) ||
+        if (WorldCache.IsCreate(message.Type) || WorldCache.IsUpdate(message.Type) ||
             message.Type is FxUpdate or StatDataUpdate or ObjectChange)
         {
             OnObject(player, message);
@@ -307,34 +316,69 @@ public sealed partial class GameSession
             case WorldCache.Update or WorldCache.UpdatePos or FxUpdate or StatDataUpdate:
                 Broadcast(type, body, origin, p => p != player && _world.Knows(reference, p.Slot));
                 break;
-            case WorldCache.Destroy or WorldCache.DestroyExit:
-                Broadcast(type, body, origin, p => p.State == PlayerState.InGame && p != player);
-                break;
         }
     }
 
     /// <summary>
-    /// The objects a leaving player simulated go to the host, so they keep moving (TransferObjects 0x4CDE70);
-    /// every player learns the new owner from 0x171 {u32 ref, u32 owner} (setObjectOwner 0x4D6950).
+    /// TransferObjects (0x4CDE70), for a player in the world leaving while the host is in the world: its hero's
+    /// equipment and the hero go (0x166); of its other objects, by ref, those in its inventories and those bound to a
+    /// sector nobody else has loaded are destroyed (a creature's equipment first), the others go to the host (0x171,
+    /// not told to the leaver). Then every player in the world gets the objects it lacks.
     /// </summary>
     private void TransferObjects(Player leaving)
     {
-        var heir = Players.FirstOrDefault(p => p.IsHost && p.State == PlayerState.InGame)
-            ?? Players.FirstOrDefault(p => p.State == PlayerState.InGame);
+        var heir = Players.FirstOrDefault(p => p.IsHost && p != leaving && p.State == PlayerState.InGame);
         if (heir is null)
         {
             return;
         }
-        var moved = _world.TransferOwnership(leaving.Slot, heir.Slot);
-        _refs.Claim(heir.Slot, moved);
-        foreach (var reference in moved)
+        var destroyed = 0;
+        var moved = 0;
+        if (IsLiveObject(leaving.Slot))
         {
-            SetOwner(reference, heir, leaving.Slot);
+            foreach (var item in _world.EquipmentOf(leaving.Slot).Where(r => r != 0 && r != leaving.Slot))
+            {
+                Destroy(item);
+                destroyed++;
+            }
+            Destroy(leaving.Slot);
+            destroyed++;
         }
-        if (moved.Count > 0)
+        foreach (var reference in _world.OwnedBy(leaving.Slot))
         {
-            Log.Info($"Transferred {moved.Count} objects from #{leaving.Slot} to {heir}");
+            if (!IsLiveObject(reference) || _world.OwnerOf(reference) != leaving.Slot)
+            {
+                continue;
+            }
+            var holder = _world.HolderOf(reference);
+            var (flags, sector) = _world.FlagsAndSector(reference);
+            if (holder == leaving.Slot || holder == SecondInventory)
+            {
+                Destroy(reference);
+                destroyed++;
+            }
+            else if ((flags & (WorldCache.Ethereal | 1)) == 0 && SectorMap.IsValid(sector) &&
+                (flags & (WorldCache.SectorBound | SectorBoundToo)) != 0 &&
+                (_sectors.Players(sector) & ~(1 << (leaving.Slot - 1))) == 0)
+            {
+                foreach (var item in _world.EquipmentOf(reference).Where(r => r != 0 && r != reference))
+                {
+                    Destroy(item);
+                }
+                Destroy(reference);
+                destroyed++;
+            }
+            else
+            {
+                SetOwner(reference, heir, leaving.Slot);
+                moved++;
+            }
         }
+        if (destroyed + moved > 0)
+        {
+            Log.Info($"TransferObjects: deleted {destroyed} and transferred {moved} objects from #{leaving.Slot} to {heir}");
+        }
+        UpdateAllObjects();
     }
 
     /// <summary>
@@ -377,9 +421,10 @@ public sealed partial class GameSession
 
     /// <summary>
     /// 0x168 {u32 ref}: the player dropped the object, e.g. a monster of a sector it unloaded (0x4C4FE6). If it was
-    /// the owner, the object goes to the first player with the object's sector loaded (an object that belongs to
-    /// its sector) or in the world (any other object); with nobody to take it, it is destroyed: 0x167 to the
-    /// players that have it, and the server's copy goes.
+    /// the owner: a carried (ethereal) object is destroyed; any other goes to the lowest player with the object's
+    /// sector loaded (an object bound to its sector; that may be the sender again) or the first other player in the
+    /// world, with 0x171 to the players that have it but the sender; with nobody to take it, it is destroyed with its
+    /// equipment, and a player entering the sector later doesn't get it.
     /// </summary>
     private void OnObjectUnloaded(Player player, int reference)
     {
@@ -393,31 +438,50 @@ public sealed partial class GameSession
             return;
         }
         var (flags, sector) = _world.FlagsAndSector(reference);
-        Player? heir = null;
-        if ((flags & WorldCache.Ethereal) == 0)
+        if ((flags & WorldCache.Ethereal) != 0)
         {
-            heir = (flags & WorldCache.SectorBound) != 0
-                ? SectorMap.IsValid(sector) ? _slots[_sectors.FirstPlayer(sector)] : null
-                : Players.FirstOrDefault(p => p != player && p.State == PlayerState.InGame);
+            Destroy(reference);
+            return;
         }
+        var heir = (flags & WorldCache.SectorBound) != 0
+            ? SectorMap.IsValid(sector) ? _slots[_sectors.FirstPlayer(sector)] : null
+            : Players.FirstOrDefault(p => p != player && p.State == PlayerState.InGame);
         if (heir is not null)
         {
+            _world.SetOwner(reference, 0);
             SetOwner(reference, heir, player.Slot);
             return;
         }
-        // 0x4CE3B0; the original sends 0x166 instead for some object types.
-        Broadcast(WorldCache.DestroyExit, BitConverter.GetBytes(reference), GameMessage.ServerOrigin,
-            p => _world.Knows(reference, p.Slot));
-        _world.Remove(reference);
+        DestroyEquipment(reference);
+        Destroy(reference);
     }
 
     /// <summary>
-    /// setObjectOwner (0x4D6950): 0x171 {u32 ref, u32 owner} with origin 0 to the players that have the object, but
-    /// <paramref name="previous"/>.
+    /// setObjectOwner (0x4D6950): the player simulates the object now, and the ref is its. Unless it already owned
+    /// the object, a creature's equipment goes along first (not a horse it rides), and the players that have the
+    /// object, but <paramref name="previous"/>, get 0x171 {u32 ref, u32 owner} with origin 0.
     /// </summary>
     private void SetOwner(int reference, Player owner, int previous = 0)
     {
+        if (!_world.Contains(reference))
+        {
+            return;
+        }
+        _refs.Claim(owner.Slot, [reference]);
+        if (_world.OwnerOf(reference) == owner.Slot)
+        {
+            return;
+        }
         _world.SetOwner(reference, owner.Slot);
+        var equipment = _world.EquipmentOf(reference);
+        for (var slot = 0; slot < equipment.Length; slot++)
+        {
+            var item = equipment[slot];
+            if (item != 0 && !(slot == WorldCache.MountSlot && ObjectTypes.IsHorse(_world.TypeOf(item) ?? 0)))
+            {
+                SetOwner(item, owner, previous);
+            }
+        }
         Span<byte> body = stackalloc byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(body, reference);
         BinaryPrimitives.WriteInt32LittleEndian(body[4..], owner.Slot);

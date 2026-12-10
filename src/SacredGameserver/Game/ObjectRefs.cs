@@ -70,6 +70,16 @@ public sealed class ObjectRefs
         }
     }
 
+    /// <summary>A destroyed object's ref is free again.</summary>
+    public void Free(int reference)
+    {
+        if (reference is >= First and < End && _owner[reference] != 0)
+        {
+            _owner[reference] = 0;
+            _free.Enqueue(reference);
+        }
+    }
+
     /// <summary>Gives back every ref a slot owns; returns how many.</summary>
     public int Release(int slot)
     {

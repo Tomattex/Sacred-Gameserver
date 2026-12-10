@@ -39,14 +39,26 @@ public class WorldCacheTests
     }
 
     [Fact]
-    public void OwnershipMovesExceptTheHero()
+    public void ObjectsAreListedByOwnerAndKeepTheirEquipment()
     {
         var world = new WorldCache();
         world.Record(2, WorldCache.Create, Body(2, 1));
         world.Record(2, WorldCache.Create, Body(300, 50));
         world.Record(3, WorldCache.Create, Body(301, 50));
-        Assert.Equal([300], world.TransferOwnership(2, 1));
-        Assert.Equal(1, world.Snapshot().Single(s => BitConverter.ToInt32(s.Body) == 300).Owner);
+        Assert.Equal([2, 300], world.OwnedBy(2));
+
+        world.Equip(300, 4, 301);
+        Assert.Equal(301, world.EquipmentOf(300)[4]);
+        // Only what heroes wear counts.
+        Assert.Equal(0, world.EquippedBy(301));
+        world.Equip(2, 1, 301);
+        Assert.Equal(2, world.EquippedBy(301));
+        world.Record(2, WorldCache.Create, Body(2, 1));
+        Assert.Equal(301, world.EquipmentOf(2)[1]);
+        world.Unequip(2, 1, 999);
+        Assert.Equal(301, world.EquipmentOf(2)[1]);
+        world.Unequip(2, 1, 0);
+        Assert.Equal(0, world.EquippedBy(301));
     }
 
     [Fact]

@@ -16,7 +16,8 @@ Early. What works:
 - Joining: version check, data-file verification, session password, host selection and host transfer, player list
 - Time sync, object ref and trigger allocation, chat (public, team, private, system), kicks
 - Objects: the last create and update of every object are kept; creates go to the players that don't have the
-  object, updates to those that do; a leaving player's objects go to the host
+  object, updates to those that do; a leaving player's hero, worn and stored items and objects nobody else is near
+  are destroyed, the rest go to the host
 - Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
 - Relayed messages go to the players the original sends them to: by the sectors they have loaded, the objects they
   have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
@@ -25,8 +26,8 @@ Early. What works:
 - Trades between players, run by the server as the original does: requests, offers, acceptance, the result
 - Kills and pickups: region kill counters, and the quests' lists of creatures to hunt and items to collect with
   their announcements; picking up an item makes it the picker's, a carried one is refused
-- The original's cheat checks: the level requirement of the session's difficulty, heroes changing type; off with
-  `--insecure`
+- The original's cheat checks: the level requirement of the session's difficulty, heroes changing type,
+  destroying a worn item; off with `--insecure`
 - Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):
   listing, player count, players joining and leaving, kicks and messages from the lobby
 - LAN game list announcement

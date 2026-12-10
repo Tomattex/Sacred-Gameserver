@@ -13,11 +13,17 @@ public sealed partial class GameSession
     /// <summary>Object flag 0x80000000: belongs to its sector, as <see cref="WorldCache.SectorBound"/>.</summary>
     private const uint SectorBoundToo = 0x80000000;
 
-    /// <summary>Creatures carry 19 equipment slots (creature +0x1A4).</summary>
-    private const int EquipmentSlots = 0x13;
+    /// <summary>The inventory id of a hero's second inventory (0x11).</summary>
+    private const int SecondInventory = 0x11;
+
+    private const ushort SetItem = 0x13F;
+    private const ushort DeleteItem = 0x13E;
 
     /// <summary>What <see cref="Distance"/> gives for objects that are missing or far apart.</summary>
     private const int FarAway = 32000;
+
+    /// <summary>Kick reason for destroying an item a hero wears (0x4C4E0A).</summary>
+    private const int EquippedDestroyReason = 14;
 
     /// <summary>A creature's owner silent this long (ms) gives the creature to the hero fighting it.</summary>
     private const int SilentOwner = 10000;
@@ -37,14 +43,16 @@ public sealed partial class GameSession
     private const uint CollectDoneText = 0x44EB;
 
     /// <summary>
-    /// UpdateSector for one object (0x4CD040): the players in the world that don't have it get it with origin 0. A
-    /// carried (ethereal) object goes to all of them, placed nowhere unless it is a creature; one in the world to
-    /// those with its sector loaded, its owner, and everyone if it isn't bound to its sector.
+    /// UpdateSector (0x4CD040): the players in the world that don't have the object get it with origin 0. A carried
+    /// (ethereal) object is placed nowhere unless it is a creature, and goes to all of them when it was asked for
+    /// alone; one in the world goes to those with its sector loaded; otherwise only to its owner, or everyone if it
+    /// has flag 0x800 or isn't bound to its sector. An item in a hero's inventory goes only to that hero's player,
+    /// one in the second inventory only to its owner, unless <paramref name="ignoreInventory"/>.
     /// </summary>
-    private void UpdateObject(int reference)
+    private void UpdateObject(int reference, bool alone = true, bool ignoreInventory = false)
     {
         var owner = _world.OwnerOf(reference);
-        if (!_world.Contains(reference) || owner is < 1 or > 16 || _slots[owner] is not { IsReady: true })
+        if (!IsLiveObject(reference) || owner is < 1 or > 16 || _slots[owner] is not { IsReady: true })
         {
             return;
         }
@@ -58,20 +66,31 @@ public sealed partial class GameSession
         {
             return;
         }
+        var holder = ignoreInventory ? 0 : _world.HolderOf(reference);
         foreach (var p in Players)
         {
             if (p.State != PlayerState.InGame || _world.Knows(reference, p.Slot))
             {
                 continue;
             }
-            var takes = ethereal || _sectors.IsLoaded(sector, p.Slot) || owner == p.Slot ||
+            var takes = (ethereal ? alone : _sectors.IsLoaded(sector, p.Slot)) || owner == p.Slot ||
                 (flags & SentEverywhere) != 0 || (flags & (WorldCache.SectorBound | SectorBoundToo)) == 0;
-            if (!takes || reference <= 16 && _slots[reference] is not { HeroInWorld: true })
+            if (!takes || holder is >= 1 and <= 16 && holder != p.Slot || holder == SecondInventory && owner != p.Slot ||
+                reference <= 16 && _slots[reference] is not { HeroInWorld: true })
             {
                 continue;
             }
             Send(p, create.Type, create.Body);
             _world.MarkKnown(reference, p.Slot);
+        }
+    }
+
+    /// <summary>UpdateSector for every object, by ref (0x4CD040 with ref 0).</summary>
+    private void UpdateAllObjects()
+    {
+        foreach (var reference in _world.References())
+        {
+            UpdateObject(reference, alone: false);
         }
     }
 
@@ -82,13 +101,54 @@ public sealed partial class GameSession
     private void OnEquip(Player player, GameMessage message)
     {
         var body = message.Body;
-        if (body.Length < 12 || !_world.Contains(BinaryPrimitives.ReadInt32LittleEndian(body)) ||
-            BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) >= EquipmentSlots)
+        if (body.Length < 12 || !IsLiveCreature(BinaryPrimitives.ReadInt32LittleEndian(body)) ||
+            BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) >= WorldCache.EquipmentSlots)
         {
             return;
         }
-        UpdateObject(BinaryPrimitives.ReadInt32LittleEndian(body[8..]));
+        var item = BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
+        UpdateObject(item, ignoreInventory: true);
+        _world.Equip(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[4..]), item);
         PassOn(player, message);
+    }
+
+    /// <summary>0x11D {u32 creature, u32 slot, u32 item}: a creature takes an item off (0x4C55BD); passed on regardless.</summary>
+    private void OnUnequip(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        if (body.Length >= 12)
+        {
+            _world.Unequip(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
+                BinaryPrimitives.ReadInt32LittleEndian(body[8..]));
+        }
+        PassOn(player, message);
+    }
+
+    /// <summary>
+    /// 0x13F / 0x13E {u32 item, u32 cell, u32 inventory}: an item is put into / taken out of an inventory (0x4D37F0,
+    /// 0x4D3740): 1..16 a hero's, 0x11 the second one. Put in, it is carried (ethereal). Not passed on; the original
+    /// also runs CheckItem on an item put in.
+    /// </summary>
+    private void OnInventoryItem(ushort type, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 12)
+        {
+            return;
+        }
+        var item = BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (!IsLiveObject(item))
+        {
+            return;
+        }
+        if (type == SetItem)
+        {
+            _world.ChangeFlags(item, WorldCache.Ethereal, 1);
+            _world.SetHolder(item, BinaryPrimitives.ReadInt32LittleEndian(body[8..]));
+        }
+        else
+        {
+            _world.SetHolder(item, 0);
+        }
     }
 
     /// <summary>0x15E / 0x160 {u32 rider, u32 mount}: a hero's mount goes to the players that lack it first (0x4C6A20).</summary>
@@ -120,12 +180,13 @@ public sealed partial class GameSession
             Log.Debug($"{player}: {MessageType.Name(message.Type)} for #{reference}, which doesn't exist, dropped");
             return;
         }
-        if (message.Type == 0x140 && _world.OwnerOf(reference) != player.Slot)
+        if (message.Type == 0x140 && (_world.OwnerOf(reference) != player.Slot || _world.HolderOf(reference) != 0))
         {
-            Log.Debug($"{player}: ITEM_DROP of #{reference}, which belongs to #{_world.OwnerOf(reference)}, dropped");
+            Log.Debug($"{player}: ITEM_DROP of #{reference}, which belongs to #{_world.OwnerOf(reference)} or is in an inventory, dropped");
             return;
         }
         _world.ChangeFlags(reference, 0, WorldCache.Ethereal);
+        _world.SetHolder(reference, 0);
         _world.Move(reference,
             BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
             BinaryPrimitives.ReadInt32LittleEndian(body[8..]),
@@ -162,7 +223,7 @@ public sealed partial class GameSession
             return;
         }
         _world.ChangeFlags(item, WorldCache.Ethereal, 0);
-        HandOver(item, player, 0);
+        SetOwner(item, player, 0);
 
         var type = _world.TypeOf(item) ?? 0;
         var result = _hunt.Collect(type);
@@ -210,7 +271,7 @@ public sealed partial class GameSession
             Log.Debug($"{player}: OBJECT_REQ_CHANGE_OWNER for #{reference}, no valid object");
             return;
         }
-        HandOver(reference, player, 0);
+        SetOwner(reference, player, 0);
     }
 
     /// <summary>
@@ -239,7 +300,7 @@ public sealed partial class GameSession
                 if (fromOwner >= 800 && Distance(creature, hero) < fromOwner - 100 || silent > SilentOwner)
                 {
                     Log.Debug($"Fight: creature #{creature} goes from #{owner} to {fighter}");
-                    HandOver(creature, fighter, 0);
+                    SetOwner(creature, fighter, 0);
                 }
             }
         }
@@ -271,26 +332,104 @@ public sealed partial class GameSession
             }
             if (!IsLiveObject(owner))
             {
-                HandOver(creature, player, owner);
+                SetOwner(creature, player, owner);
                 continue;
             }
             var fromOwner = Distance(creature, owner);
             if (fromOwner > 3000 && seen < 1500 || fromOwner > 1600 && seen < 800)
             {
-                HandOver(creature, player, 0);
+                SetOwner(creature, player, 0);
             }
         }
     }
 
-    /// <summary>setObjectOwner (0x4D6950) and the ref table; nothing happens if the player owns the object already.</summary>
-    private void HandOver(int reference, Player to, int previous)
+    /// <summary>
+    /// 0x166 / 0x167 {u32 ref}: a player destroys an object (0x4C4D86). Destroying an item a hero wears kicks that
+    /// hero's player (reason 14) instead. The sender no longer has the object; unless it owns it, that is all. Its
+    /// owner destroys a creature's equipment with it. A missing object's ref, if the sender's, is free again.
+    /// </summary>
+    private void OnDestroy(Player player, GameMessage message)
     {
-        if (_world.OwnerOf(reference) == to.Slot)
+        if (message.Body.Length < 4)
         {
             return;
         }
-        _refs.Claim(to.Slot, [reference]);
-        SetOwner(reference, to, previous);
+        var reference = BinaryPrimitives.ReadInt32LittleEndian(message.Body);
+        if (!IsLiveObject(reference))
+        {
+            if (_refs.OwnerOf(reference) == player.Slot)
+            {
+                _refs.Free(reference);
+            }
+            Log.Debug($"{player}: destroy of #{reference}, which doesn't exist");
+            return;
+        }
+        if (!_options.Insecure && _world.EquippedBy(reference) is >= 1 and <= 16 and var hero && _slots[hero] is { IsReady: true } wearer)
+        {
+            Log.Warning($"Destroy of #{reference}, an equipped item: {wearer} kicked from the game");
+            KickWithReason(wearer, EquippedDestroyReason);
+            return;
+        }
+        _world.Unknow(reference, player.Slot);
+        if (_world.OwnerOf(reference) != player.Slot)
+        {
+            return;
+        }
+        DestroyEquipment(reference);
+        Destroy(reference, force166: message.Type == WorldCache.Destroy);
+    }
+
+    /// <summary>
+    /// A creature's equipment is destroyed with it (0x4C4E3D), slot by slot; the mount slot only for a carried
+    /// mount that is no horse, after the mount's own equipment.
+    /// </summary>
+    private void DestroyEquipment(int creature)
+    {
+        var equipment = _world.EquipmentOf(creature);
+        for (var slot = 0; slot < equipment.Length; slot++)
+        {
+            var item = equipment[slot];
+            if (item == 0 || item == creature)
+            {
+                continue;
+            }
+            if (slot != WorldCache.MountSlot)
+            {
+                Destroy(item);
+            }
+            else if (IsLiveObject(item) && (_world.FlagsAndSector(item).Flags & WorldCache.Ethereal) != 0 &&
+                !ObjectTypes.IsHorse(_world.TypeOf(item) ?? 0))
+            {
+                foreach (var own in _world.EquipmentOf(item)[..WorldCache.MountSlot])
+                {
+                    if (own != 0)
+                    {
+                        Destroy(own);
+                    }
+                }
+                Destroy(item);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Destroys an object (0x4CE3B0): 0x166 {u32 ref} for a hero or when asked, else 0x167, with origin 0 to the
+    /// players that have it but its owner (nobody for an object without one); then it is gone and its ref free.
+    /// </summary>
+    private void Destroy(int reference, bool force166 = false)
+    {
+        if (!IsLiveObject(reference))
+        {
+            return;
+        }
+        var owner = _world.OwnerOf(reference);
+        var type = force166 || ObjectTypes.IsHero(_world.TypeOf(reference) ?? 0) ? WorldCache.Destroy : WorldCache.DestroyExit;
+        if (owner >= 1)
+        {
+            Multicast(type, BitConverter.GetBytes(reference), 0, p => p.Slot != owner && _world.Knows(reference, p.Slot));
+        }
+        _world.Remove(reference);
+        _refs.Free(reference);
     }
 
     private bool IsLiveObject(int reference) =>

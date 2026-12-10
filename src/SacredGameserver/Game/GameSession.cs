@@ -411,32 +411,36 @@ public sealed partial class GameSession
     /// </summary>
     private void Leave(Player player, int reason, bool requested)
     {
+        var inWorld = player.State == PlayerState.InGame;
         EndTrade(player);
         SaveCharacter(player);
         player.State = PlayerState.Leaving;
         player.LeftAt = Ticks;
         PlayerCount--;
-        // The hero goes with its player (DeleteClientObjects); the rest of the world stays.
-        _world.Remove(player.Slot);
-        _world.Forget(player.Slot);
-        _sectors.Forget(player.Slot);
-        _parties.Leave(player.Slot);
-        _parties.ClearInvitations(player.Slot);
         if (player.IsHost)
         {
             ChooseNewHost();
         }
+        if (inWorld)
+        {
+            TransferObjects(player);
+        }
+        // What is left of the hero goes with its player; the original keeps it when nobody took the objects.
+        _world.Remove(player.Slot);
+        var released = _refs.Release(player.Slot);
+        if (released > 0)
+        {
+            Log.Debug($"Released {released} unused object refs of #{player.Slot}");
+        }
+        _world.Forget(player.Slot);
+        _sectors.Forget(player.Slot);
+        _parties.Leave(player.Slot);
+        _parties.ClearInvitations(player.Slot);
         var body = BitConverter.GetBytes(reason);
         Broadcast(MessageType.PlayerLeft, body, player.Slot);
         if (requested)
         {
             Send(player, MessageType.PlayerLeft, body, player.Slot);
-        }
-        TransferObjects(player);
-        var released = _refs.Release(player.Slot);
-        if (released > 0)
-        {
-            Log.Debug($"Released {released} unused object refs of #{player.Slot}");
         }
         PlayerLeft?.Invoke(player);
         if (!Players.Any(p => p.IsReady))

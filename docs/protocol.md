@@ -137,8 +137,12 @@ and `0x00B` somewhere among them: the network thread queues it (`0x4EC10E`) for 
     (`UpdateSector` `0x4CD040`) and then the `0x017` back.
 12. Once its hero is in the world the client sends `0x00F` (empty, `0x4CA1E1`): the server sets player +0x7A,
     which the player list shows, and sends the hero to the other players whose hero is in the world (`0x4CDA80`).
-13. A player leaving (`0x4D6AC0`): the new host gets `0x00D`, the others `0x150 {u32 reason}` in the leaving
-    player's name (9 connection lost, 8 kicked). A client leaves the game by sending `0x150 {u32 reason}`
+13. A player leaving (`0x4D6AC0`): the new host gets `0x00D`; a leaver in the world, with the host in the world,
+    gives up its objects (TransferObjects `0x4CDE70`, all with origin 0, to the players that have each object but
+    the leaver): its hero's equipment and the hero are destroyed; then, by ref, its items in an inventory and its
+    objects bound to a sector nobody else has loaded (a creature's equipment first) are destroyed, the rest go to
+    the host (`0x171`); then every player in the world gets the objects it lacks (`UpdateSector`). Then the others
+    get `0x150 {u32 reason}` in the leaving player's name (9 connection lost, 8 kicked). A client leaves the game by sending `0x150 {u32 reason}`
     (`0x4CA4F9`; reason 7 is the cheat detection's, see Cheat checks): the server sets player +0x7D, does the
     above, sends the `0x150` to the leaver as well and then the player list if it changed (the leaver is still
     listed, but not in the world). The client shows "Disconnecting" until it gets its own `0x150`, then closes
@@ -212,11 +216,22 @@ OBJECT_UPDATE/POS to CREATE/_POS"). What happens next (`0x4C4D07`):
 - `0x16D`, `0x16B`, `0x14B`: only the server's copy changes.
 
 `0x168` (`0x4C4FE6`), sent for instance for the monsters of a sector the client unloaded: the player no longer
-has the object. If it owned it, the object goes (`0x171`) to the lowest slot that has the object's sector loaded,
-for an object that belongs to its sector (flag 0x10000000, monsters a sector spawned), or to the first other
-player in the world; with nobody to take it the server destroys it (`0x4CE3B0`): `0x167 {ref}` (`0x166` for some
-object types) to the players that have it, and its copy is gone, so a player entering the sector later doesn't get
-it.
+has the object. If it owned it, a carried (ethereal) object is destroyed; any other goes (`0x171`, not to the
+sender) to the lowest slot that has the object's sector loaded, the sender too, for an object that belongs to its
+sector (flag 0x10000000, monsters a sector spawned), or to the first other player in the world; with nobody to
+take it the server destroys it with its equipment, and a player entering the sector later doesn't get it.
+
+Destroying (`0x4CE3B0`): `0x166 {u32 ref}` for a hero (creature kind 1, types 1..9) or when asked, else `0x167`,
+with origin 0, to the players that have the object but its owner (an object without owner: to nobody); then the
+copy is gone and the ref free. A creature's equipment (19 slots, the 19th the mount) goes first, slot by slot,
+the mount only if it is carried and no horse (kind 4: types 201, 261, 550..558), after its own equipment.
+`0x166` / `0x167 {u32 ref}` from a client (`0x4C4D86`): destroying an item a hero wears kicks that hero's player
+(reason 14) instead; the sender no longer has the object, and unless it owns it that is all; the owner destroys
+it, `0x166` forcing that type. A missing object's ref, if the sender's, is free again. The server learns what a
+creature wears from `0x11E` / `0x11D {u32 creature, u32 slot, u32 item}` and which inventory holds an item from
+`0x13F` / `0x13E {u32 item, u32 cell, u32 inventory}` (1..16 a hero's, 0x11 the second; put in, it is carried).
+The original also knows the equipment a creature's data carries; this server doesn't parse it, so a leaver's items
+worn since it loaded go to the host instead of being destroyed.
 
 The server's copy is a real object, serialized by its own code: it differs from what the owner sent in a few
 bytes (flags, applied `0x11A` updates). This server keeps the owner's last message instead.
@@ -441,8 +456,8 @@ The original has no switch for them; this server skips them with `--insecure`.
 
   Kicked (`0x4D6AC0`): the player is sent `0x157 {u32 reason}` and its connection is closed (the original closes
   it before the `0x157` goes out), the others get `0x150 {reason}`; the message goes no further.
-- Not implemented here: destroying an equipped item kicks the hero's player with reason 14 (`0x4C4D86`); items
-  set with `0x13F` and traded are recomputed from their definition (CheckItem `0x40F840`), and changed ones
+- Destroying an item a hero wears kicks the hero's player with reason 14 (`0x4C4D86`, see Objects).
+- Not implemented here: items set with `0x13F` and traded are recomputed from their definition (CheckItem `0x40F840`), and changed ones
   repaired or made ethereal; updates from a player that doesn't own the object are refused unless it is a
   creature (`0x4CE91D`).
 

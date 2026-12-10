@@ -22,6 +22,9 @@ public sealed class WorldCache
 
     private const int PositionHeaderSize = 24;
 
+    public const int EquipmentSlots = 19;
+    public const int MountSlot = 18;
+
     // The object's data starts with its own header: u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector,
     // i32 x, i32 y, u8 layer. It carries the position also when the message doesn't.
     private const uint DataMagic = 0xFEEDF00D;
@@ -63,8 +66,15 @@ public sealed class WorldCache
         }
         if (IsCreate(type))
         {
-            // A create makes the creator the only player that knows the object (0x4CE750).
-            _objects[reference] = new Entry(owner, type, body.ToArray()) { Known = Bit(owner) };
+            // A create makes the creator the only player that knows the object (0x4CE750). What the server learned
+            // from other messages, where the object is kept and what it wears, stays.
+            var previous = _objects.GetValueOrDefault(reference);
+            _objects[reference] = new Entry(owner, type, body.ToArray())
+            {
+                Known = Bit(owner),
+                Holder = previous?.Holder ?? 0,
+                Equipment = previous?.Equipment,
+            };
         }
         else if (_objects.TryGetValue(reference, out var entry))
         {
@@ -142,21 +152,6 @@ public sealed class WorldCache
         return d.Length >= DataHeaderSize && BinaryPrimitives.ReadUInt32LittleEndian(d) == DataMagic ? d : [];
     }
 
-    /// <summary>Gives every object of <paramref name="from"/> (except its hero) to <paramref name="to"/>.</summary>
-    public List<int> TransferOwnership(int from, int to)
-    {
-        var moved = new List<int>();
-        foreach (var (reference, entry) in _objects)
-        {
-            if (entry.Owner == from && reference > 16)
-            {
-                entry.Owner = to;
-                moved.Add(reference);
-            }
-        }
-        return moved;
-    }
-
     /// <summary>Whether the player in <paramref name="slot"/> has the object (object +0x3A).</summary>
     public bool Knows(int reference, int slot) =>
         _objects.TryGetValue(reference, out var e) && (e.Known & Bit(slot)) != 0;
@@ -190,6 +185,63 @@ public sealed class WorldCache
     public bool Contains(int reference) => _objects.ContainsKey(reference);
 
     public int OwnerOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.Owner : 0;
+
+    /// <summary>Every object, by ref.</summary>
+    public List<int> References() => [.. _objects.Keys.Order()];
+
+    /// <summary>The objects a player owns, by ref.</summary>
+    public List<int> OwnedBy(int slot) => [.. _objects.Where(o => o.Value.Owner == slot).Select(o => o.Key).Order()];
+
+    /// <summary>
+    /// The inventory that holds the object (item +0x1E0): 1..16 a hero's, 0x11 the second one (the trade or the
+    /// stash), 0 none.
+    /// </summary>
+    public int HolderOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.Holder : 0;
+
+    public void SetHolder(int reference, int holder)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.Holder = holder;
+        }
+    }
+
+    /// <summary>A creature's 19 equipment slots (creature +0x1A4; slot 18 the mount), 0 where empty.</summary>
+    public int[] EquipmentOf(int creature) =>
+        _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots ? [.. slots] : new int[EquipmentSlots];
+
+    /// <summary>The creature puts the item into an equipment slot (0x43AEB0).</summary>
+    public void Equip(int creature, int slot, int item)
+    {
+        if (slot is >= 0 and < EquipmentSlots && _objects.TryGetValue(creature, out var e))
+        {
+            e.Equipment ??= new int[EquipmentSlots];
+            e.Equipment[slot] = item;
+        }
+    }
+
+    /// <summary>The creature empties an equipment slot, if <paramref name="item"/> is 0 or what the slot holds (0x43B4D0).</summary>
+    public void Unequip(int creature, int slot, int item)
+    {
+        if (slot is >= 0 and < EquipmentSlots && _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots &&
+            (item == 0 || slots[slot] == item))
+        {
+            slots[slot] = 0;
+        }
+    }
+
+    /// <summary>The hero (1..16) that has the item in an equipment slot, 0 for none.</summary>
+    public int EquippedBy(int item)
+    {
+        for (var hero = 1; hero <= 16; hero++)
+        {
+            if (_objects.TryGetValue(hero, out var e) && e.Equipment is { } slots && Array.IndexOf(slots, item) >= 0)
+            {
+                return hero;
+            }
+        }
+        return 0;
+    }
 
     public void SetOwner(int reference, int slot)
     {
@@ -328,6 +380,10 @@ public sealed class WorldCache
         public ushort Known { get; set; }
 
         public uint? TypeOverride { get; set; }
+
+        public int Holder { get; set; }
+
+        public int[]? Equipment { get; set; }
 
         public ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;
