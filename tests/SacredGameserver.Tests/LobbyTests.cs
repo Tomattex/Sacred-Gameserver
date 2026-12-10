@@ -77,6 +77,31 @@ public class LobbyTests
         listener.Stop();
     }
 
+    [Fact]
+    public async Task PlayersAreToldWhenTheLobbyIsLost()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var server = await TestServer.StartAsync(new ServerOptions
+        {
+            Internet = true,
+            LobbyHost = "127.0.0.1",
+            LobbyPort = ((IPEndPoint)listener.LocalEndpoint).Port,
+        });
+        var (socket, lobby) = await AcceptServerAsync(listener, timeout.Token);
+        await using var client = await FakeClient.ConnectAsync(server.Port);
+        await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Player")));
+        await client.ReceiveUntilAsync(MessageType.Welcome);
+
+        await lobby.DisposeAsync();
+        socket.Dispose();
+        listener.Stop();
+        var lost = (await client.ReceiveUntilAsync(MessageType.Error)).Last();
+        Assert.Equal(0x15u, BinaryPrimitives.ReadUInt32LittleEndian(lost.Body));
+        Assert.Equal(0, lost.Origin);
+    }
+
     /// <summary>A lobby that accepts the server's logon and login; returns the connection.</summary>
     private static async Task<(TcpClient, TinCatStream)> AcceptServerAsync(TcpListener listener, CancellationToken token)
     {

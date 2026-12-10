@@ -16,6 +16,12 @@ public interface ILobbySession
     void Announce(string text);
     void LobbyShutdown(string text);
 
+    /// <summary>The connection to the lobby was lost after a login (0x037 / 0x039).</summary>
+    void LobbyLost();
+
+    /// <summary>Logged in again after losing the lobby (0x03B).</summary>
+    void LobbyBack();
+
     /// <summary>A player's public data block from the lobby (SendPublicData), e.g. a Closed Net character.</summary>
     void CharacterReceived(int lobbyId, int block, byte[] data);
 }
@@ -58,6 +64,9 @@ public sealed class LobbyClient : IAsyncDisposable
 
     /// <summary>Registered at the lobby (0x48D100).</summary>
     public bool LoggedIn => _loggedIn;
+
+    /// <summary>The connection was lost after a login and hasn't come back yet.</summary>
+    private bool _lost;
 
     /// <summary>Sends the current server info (players, flags) if logged in.</summary>
     public void UpdateInfo()
@@ -210,6 +219,11 @@ public sealed class LobbyClient : IAsyncDisposable
         }
         Enqueue(LobbyMessageType.ServerLoginRequest, _session.CurrentInfo(_externalAddress).ToArray());
         _loggedIn = true;
+        if (_lost)
+        {
+            _lost = false;
+            _session.LobbyBack();
+        }
         lock (_announced)
         {
             foreach (var (lobbyId, block) in _announced)
@@ -237,6 +251,11 @@ public sealed class LobbyClient : IAsyncDisposable
         finally
         {
             _loggedIn = false;
+            if (!token.IsCancellationRequested)
+            {
+                _lost = true;
+                _session.LobbyLost();
+            }
             await linked.CancelAsync().ConfigureAwait(false);
             await writer.ConfigureAwait(false);
         }

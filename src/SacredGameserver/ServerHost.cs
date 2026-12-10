@@ -135,6 +135,10 @@ public sealed class ServerHost
             host.Post(() => session.BroadcastSystemChat(text));
         }
 
+        public void LobbyLost() => host.Post(session.LobbyLost);
+
+        public void LobbyBack() => host.Post(session.LobbyBack);
+
         public void LobbyShutdown(string text)
         {
             Log.Warning($"The lobby asks to shut down: {text}");

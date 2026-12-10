@@ -21,6 +21,25 @@ public sealed partial class GameSession
     /// <summary>A player paused the session: the clock and the idle kick stand still.</summary>
     public bool Paused { get; private set; }
 
+    // 0x009 codes for every player when the lobby goes away and comes back (UI_ERROR_SERVER_LOSTLOBBY,
+    // UI_ERROR_SERVER_RECONNECT2LOBBY).
+    private const uint LobbyLostError = 0x15;
+    private const uint LobbyBackError = 0x16;
+
+    /// <summary>The lobby connection was lost (0x4CB901): every player gets 0x009 {0x15}.</summary>
+    public void LobbyLost()
+    {
+        Log.Warning("Lost the connection to the lobby server");
+        Multicast(MessageType.Error, BitConverter.GetBytes(LobbyLostError), 0, _ => true);
+    }
+
+    /// <summary>Logged in again after losing the lobby (0x4CB899): every player gets 0x009 {0x16}.</summary>
+    public void LobbyBack()
+    {
+        Log.Info("Back at the lobby server");
+        Multicast(MessageType.Error, BitConverter.GetBytes(LobbyBackError), 0, _ => true);
+    }
+
     private void SendError(Player player, uint code, int origin = 0) =>
         Send(player, MessageType.Error, BitConverter.GetBytes(code), origin);
 

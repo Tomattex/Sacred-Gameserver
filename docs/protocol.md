@@ -546,6 +546,11 @@ It registers in channel 5 (Open Net). After every accepted first contact it send
 id, u16 block, u16 first}` (`0x48D130`), the block being the hero's save slot (first contact +0x006), and
 UserLeftServer `{i32 lobby id}` when the player goes.
 
+The lobby's connection events reach the main loop as internal messages: lost or closed (`0x037`, `0x039`,
+`0x4CB901`) gets every player `0x009 {0x15}` (UI_ERROR_SERVER_LOSTLOBBY), origin 0; logged in again after that
+(`0x03B`, `0x4CB899`) re-announces the players (UserJoinedServer with first = 0) and gets every player
+`0x009 {0x16}` (UI_ERROR_SERVER_RECONNECT2LOBBY).
+
 ### Closed Net
 
 In Closed Net the lobby keeps the characters. The client, Gold 2.28 or `SacredClosedNet.exe` (2.25, version check
