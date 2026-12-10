@@ -22,6 +22,10 @@ public sealed partial class GameSession
     /// <summary>What <see cref="Distance"/> gives for objects that are missing or far apart.</summary>
     private const int FarAway = 32000;
 
+    // 0x12F {u32 master, u32 creature, u32 active} a hero hires a creature, 0x12E {u32 master, u32 creature} lets it go.
+    private const ushort Hired = 0x12F;
+    private const ushort Dismissed = 0x12E;
+
     /// <summary>Kick reason for destroying an item a hero wears (0x4C4E0A).</summary>
     private const int EquippedDestroyReason = 14;
 
@@ -370,6 +374,7 @@ public sealed partial class GameSession
             KickWithReason(wearer, EquippedDestroyReason);
             return;
         }
+        HandOnMercenaries(reference);
         _world.Unknow(reference, player.Slot);
         if (_world.OwnerOf(reference) != player.Slot)
         {
@@ -377,6 +382,92 @@ public sealed partial class GameSession
         }
         DestroyEquipment(reference);
         Destroy(reference, force166: message.Type == WorldCache.Destroy);
+    }
+
+    /// <summary>
+    /// 0x12F {u32 master, u32 creature, u32 active}: a hero hires a creature (0x4C5B1A). If another hero had it, that
+    /// hero's player gets 0x12E {u32 old master, u32 creature} with origin 0 first. Passed on even when either
+    /// isn't a creature, which changes nothing.
+    /// </summary>
+    private void OnHire(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        if (body.Length >= 12)
+        {
+            var master = BinaryPrimitives.ReadInt32LittleEndian(body);
+            var creature = BinaryPrimitives.ReadInt32LittleEndian(body[4..]);
+            if (IsLiveCreature(master) && IsLiveCreature(creature))
+            {
+                var previous = _world.MasterOf(creature);
+                if (previous is >= 1 and <= 16 && previous != master && IsLiveCreature(previous))
+                {
+                    _world.Dismiss(previous, creature);
+                    if (_slots[previous] is { IsReady: true } old)
+                    {
+                        Span<byte> dismissed = stackalloc byte[8];
+                        BinaryPrimitives.WriteInt32LittleEndian(dismissed, previous);
+                        BinaryPrimitives.WriteInt32LittleEndian(dismissed[4..], creature);
+                        Send(old, Dismissed, dismissed);
+                    }
+                }
+                _world.Hire(master, creature, BinaryPrimitives.ReadUInt32LittleEndian(body[8..]) != 0);
+            }
+        }
+        PassOn(player, message);
+    }
+
+    /// <summary>0x12E {u32 master, u32 creature}: the hero lets the creature go (0x4C5C8A); passed on regardless.</summary>
+    private void OnDismiss(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        if (body.Length >= 8 && IsLiveCreature(BinaryPrimitives.ReadInt32LittleEndian(body)) &&
+            IsLiveCreature(BinaryPrimitives.ReadInt32LittleEndian(body[4..])))
+        {
+            _world.Dismiss(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[4..]));
+        }
+        PassOn(player, message);
+    }
+
+    /// <summary>
+    /// A hero being destroyed or leaving hands its mercenaries on (ProcessMercList 0x4D3AA0): to the first other
+    /// member of its party, else the nearest other hero in the world. An active one goes to that hero, told with
+    /// 0x12F {u32 hero, u32 creature, u32 1} (origin 0) to the players that have that hero but the old one's; an
+    /// inactive one is destroyed; with no hero to take them they stay where they are, masterless.
+    /// </summary>
+    private void HandOnMercenaries(int hero)
+    {
+        var mercenaries = _world.MercenariesOf(hero);
+        if (hero is < 1 or > 16 || mercenaries.Count is 0 or >= 100)
+        {
+            return;
+        }
+        var team = _parties.TeamOf(hero);
+        var heir = _parties.Members(team) > 1
+            ? Enumerable.Range(1, 16).FirstOrDefault(s => s != hero && _parties.TeamOf(s) == team)
+            : Players.Where(p => p.Slot != hero && p.HeroInWorld && IsLiveCreature(p.Slot))
+                .OrderBy(p => Distance(hero, p.Slot)).Select(p => p.Slot).FirstOrDefault();
+        if (!IsLiveCreature(heir))
+        {
+            heir = 0;
+        }
+        Span<byte> hired = stackalloc byte[12];
+        foreach (var (creature, active) in mercenaries)
+        {
+            if (!active)
+            {
+                Destroy(creature);
+            }
+            else if (heir != 0)
+            {
+                _world.Hire(heir, creature, true);
+                BinaryPrimitives.WriteInt32LittleEndian(hired, heir);
+                BinaryPrimitives.WriteInt32LittleEndian(hired[4..], creature);
+                BinaryPrimitives.WriteInt32LittleEndian(hired[8..], 1);
+                Multicast(Hired, hired, 0, p => p.Slot != hero && _world.Knows(heir, p.Slot));
+                Log.Debug($"Mercenary #{creature} goes from #{hero} to #{heir}");
+            }
+            _world.Dismiss(hero, creature);
+        }
     }
 
     /// <summary>

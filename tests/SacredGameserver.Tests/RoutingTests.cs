@@ -291,6 +291,55 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task ThePlayerListShowsTheHerosType()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 8, 100), 1, 1));
+        await host.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 1, 1));
+        var list = (await host.ReceiveUntilAsync(MessageType.PlayerList)).Last();
+        Assert.Equal(8, list.Body[834 + 4]);
+        Assert.Equal(1, list.Body[834 + 6]);
+    }
+
+    [Fact]
+    public async Task MercenariesChangeMastersAndOutliveTheirHero()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
+        await host.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 1, 1));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        foreach (var creature in new[] { 0x60, 0x61, 0x62 })
+        {
+            await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(creature, 50, 100), 2, 2));
+        }
+        static byte[] Hire(int master, int creature, int active) =>
+            [.. BitConverter.GetBytes(master), .. BitConverter.GetBytes(creature), .. BitConverter.GetBytes(active)];
+        await joiner.SendAsync(GameMessage.Create(0x12F, Hire(2, 0x60, 1), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(0x12F, Hire(2, 0x61, 1), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(0x12F, Hire(2, 0x62, 0), 2, 2));
+        await host.ReceiveUntilAsync(0x12F);
+        await host.ReceiveUntilAsync(0x12F);
+        await host.ReceiveUntilAsync(0x12F);
+
+        // The host hires the joiner's mercenary: the joiner is told it lost it.
+        await host.SendAsync(GameMessage.Create(0x12F, Hire(1, 0x60, 1), 1, 1));
+        var lost = (await joiner.ReceiveUntilAsync(0x12E)).Last();
+        Assert.Equal(0, lost.Origin);
+        Assert.Equal(0x60, BinaryPrimitives.ReadInt32LittleEndian(lost.Body[4..]));
+        await joiner.ReceiveUntilAsync(0x12F);
+
+        // The joiner leaves: its active mercenary goes to the host's hero, the inactive one is destroyed.
+        await joiner.SendAsync(GameMessage.Create(MessageType.PlayerLeft, new byte[4], 2, 2));
+        var told = (await host.ReceiveUntilAsync(MessageType.PlayerLeft))
+            .Where(m => m.Type is 0x12F or 0x166 or 0x167)
+            .Select(m => $"{m.Type:X3} {Convert.ToHexString(m.Body[..Math.Min(m.Body.Length, 8)])}");
+        Assert.Equal(["12F 0100000061000000", "167 62000000", "166 02000000"], told);
+    }
+
+    [Fact]
     public async Task AskingForAnObjectMakesThePlayerItsOwner()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

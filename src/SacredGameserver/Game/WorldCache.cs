@@ -74,6 +74,8 @@ public sealed class WorldCache
                 Known = Bit(owner),
                 Holder = previous?.Holder ?? 0,
                 Equipment = previous?.Equipment,
+                Master = previous?.Master ?? 0,
+                Mercenaries = previous?.Mercenaries,
             };
         }
         else if (_objects.TryGetValue(reference, out var entry))
@@ -227,6 +229,46 @@ public sealed class WorldCache
             (item == 0 || slots[slot] == item))
         {
             slots[slot] = 0;
+        }
+    }
+
+    /// <summary>The hero a creature is a mercenary of (creature +0x251), 0 for none.</summary>
+    public int MasterOf(int creature) => _objects.TryGetValue(creature, out var e) ? e.Master : 0;
+
+    /// <summary>A hero's mercenaries, in the order they were hired (hero +0x39C), and whether each is active.</summary>
+    public List<(int Creature, bool Active)> MercenariesOf(int hero) =>
+        _objects.TryGetValue(hero, out var e) && e.Mercenaries is { } list ? [.. list] : [];
+
+    /// <summary>A hero hires a creature (0x4376B0); a creature hiring one only changes the creature's side.</summary>
+    public void Hire(int master, int creature, bool active)
+    {
+        if (master is < 1 or > 16 || !_objects.TryGetValue(master, out var hero) || !_objects.TryGetValue(creature, out var hired))
+        {
+            return;
+        }
+        hired.Master = master;
+        hero.Mercenaries ??= [];
+        var index = hero.Mercenaries.FindIndex(m => m.Creature == creature);
+        if (index >= 0)
+        {
+            hero.Mercenaries[index] = (creature, active);
+        }
+        else
+        {
+            hero.Mercenaries.Add((creature, active));
+        }
+    }
+
+    /// <summary>The hero lets a mercenary go (0x437930).</summary>
+    public void Dismiss(int master, int creature)
+    {
+        if (_objects.TryGetValue(master, out var hero))
+        {
+            hero.Mercenaries?.RemoveAll(m => m.Creature == creature);
+        }
+        if (_objects.TryGetValue(creature, out var hired) && hired.Master == master)
+        {
+            hired.Master = 0;
         }
     }
 
@@ -384,6 +426,10 @@ public sealed class WorldCache
         public int Holder { get; set; }
 
         public int[]? Equipment { get; set; }
+
+        public int Master { get; set; }
+
+        public List<(int Creature, bool Active)>? Mercenaries { get; set; }
 
         public ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;

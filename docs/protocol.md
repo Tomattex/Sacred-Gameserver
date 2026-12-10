@@ -162,7 +162,7 @@ is the session: +0x00 u32 the server's public IPv4, +0x16 wchar[128] session nam
 | Offset | Field |
 |---|---|
 | +0x000 | u32 the player's IPv4 address, host byte order |
-| +0x004 | u8 hero class (7, the Vampiress' bat form, is shown as 6) |
+| +0x004 | u8 hero class: the hero object's type, or without one the first contact's class (7, the Vampiress' bat form, is shown as 6) |
 | +0x005 | u8 the hero's save slot (first contact +0x006) |
 | +0x006 | u8 hero in the world (player +0x7A, set by `0x00F`) and not leaving (+0x7D) |
 | +0x007 | u8 host |
@@ -232,6 +232,16 @@ creature wears from `0x11E` / `0x11D {u32 creature, u32 slot, u32 item}` and whi
 `0x13F` / `0x13E {u32 item, u32 cell, u32 inventory}` (1..16 a hero's, 0x11 the second; put in, it is carried).
 The original also knows the equipment a creature's data carries; this server doesn't parse it, so a leaver's items
 worn since it loaded go to the host instead of being destroyed.
+
+Mercenaries: `0x12F {u32 master, u32 creature, u32 active}` (`0x4C5B1A`) has a hero hire a creature (the hero's
+list +0x39C, the creature's master +0x251); if another hero had it, that hero's player first gets `0x12E {u32 old
+master, u32 creature}` with origin 0. `0x12E {u32 master, u32 creature}` lets it go. Both are passed on even when
+either isn't a creature, which changes nothing. A hero destroyed or leaving hands its list on (ProcessMercList
+`0x4D3AA0`): to the first other member of its party, else the nearest other hero whose player has it in the world.
+An active mercenary goes to that hero, told with `0x12F {u32 hero, u32 creature, u32 1}`, origin 0, to the players
+that have that hero but the old one's; an inactive one is destroyed; with no hero to take them they stay,
+masterless. In the original, destroying an inactive one shifts the list under its loop, so the mercenary after it
+is skipped; this server hands every one on.
 
 The server's copy is a real object, serialized by its own code: it differs from what the owner sent in a few
 bytes (flags, applied `0x11A` updates). This server keeps the owner's last message instead.

@@ -214,6 +214,12 @@ public sealed partial class GameSession
             case 0x11D:
                 OnUnequip(player, message);
                 return;
+            case Hired:
+                OnHire(player, message);
+                return;
+            case Dismissed:
+                OnDismiss(player, message);
+                return;
             case 0x17F:
                 OnEnemiesSpotted(player, body);
                 return;
@@ -321,7 +327,7 @@ public sealed partial class GameSession
 
     /// <summary>
     /// TransferObjects (0x4CDE70), for a player in the world leaving while the host is in the world: its hero's
-    /// equipment and the hero go (0x166); of its other objects, by ref, those in its inventories and those bound to a
+    /// equipment goes, its mercenaries to another hero, then the hero (0x166); of its other objects, by ref, those in its inventories and those bound to a
     /// sector nobody else has loaded are destroyed (a creature's equipment first), the others go to the host (0x171,
     /// not told to the leaver). Then every player in the world gets the objects it lacks.
     /// </summary>
@@ -341,6 +347,7 @@ public sealed partial class GameSession
                 Destroy(item);
                 destroyed++;
             }
+            HandOnMercenaries(leaving.Slot);
             Destroy(leaving.Slot);
             destroyed++;
         }

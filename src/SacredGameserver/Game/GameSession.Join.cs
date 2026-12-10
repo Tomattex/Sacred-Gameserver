@@ -229,7 +229,9 @@ public sealed partial class GameSession
             var r = list.AsSpan(slot * ListRecordSize, ListRecordSize);
             BinaryPrimitives.WriteUInt32LittleEndian(r,
                 BinaryPrimitives.ReadUInt32BigEndian(p.EndPoint.Address.MapToIPv4().GetAddressBytes()));
-            r[0x04] = p.HeroClass == 7 ? (byte)6 : p.HeroClass;
+            // The hero object's type if there is one, else the first contact's class (0x4D3215).
+            var heroClass = (byte)(_world.TypeOf(slot) ?? p.HeroClass);
+            r[0x04] = heroClass == 7 ? (byte)6 : heroClass;
             r[0x05] = p.HeroSlot;
             r[0x06] = (byte)(p.HeroInWorld && p.State != PlayerState.Leaving ? 1 : 0);
             r[0x07] = (byte)(p.IsHost ? 1 : 0);
