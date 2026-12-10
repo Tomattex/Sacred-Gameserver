@@ -136,6 +136,14 @@ public sealed partial class GameSession
             case HuntLists.SetCreatures or HuntLists.SetItems or HuntLists.SetOther:
                 _hunt.Set(message.Type, body);
                 break;
+            case 0x15D or >= 0x185 and <= 0x188 or >= 0x1BA and <= 0x1BD or 0x1BF or 0x1C0 or 0x1C2 or
+                >= 0x1C6 and <= 0x1C9 or 0x1CB or 0x1CF or 0x1D0:
+                // The world state changes, then the message goes to the players in the world.
+                _worldState.Apply(message.Type, body);
+                break;
+            case 0x1B9 when body.Length >= 4 && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)):
+                _worldState.Apply(message.Type, body);
+                break;
             case InventoryUpload or InventoryFlags or FreeRefs:
                 // The original keeps a player's inventory to itself (0x4C5D3E, 0x4C5DF0) and only checks the free
                 // ref list (0x4C82C9); none of them goes to the other players.

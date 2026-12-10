@@ -39,6 +39,12 @@ public sealed class SectorMap
 
     public void Leave(int sector, int slot) => _players[sector] &= (ushort)~Bit(slot);
 
+    /// <summary>The sector's scripts ran (sector table +0x25), as a 0x1B4 upload says.</summary>
+    public void MarkInitialized(int sector) => _initialized[sector] = true;
+
+    /// <summary>The player has the sector loaded, as its 0x1B4 upload says; nothing else changes.</summary>
+    public void MarkLoaded(int sector, int slot) => _players[sector] |= Bit(slot);
+
     /// <summary>The player that simulates the sector, 0 for none.</summary>
     public int Master(int sector) => _master[sector];
 

@@ -5,8 +5,7 @@ namespace SacredGameserver.Game;
 /// <summary>
 /// The quest lists the original keeps for the world (0x5D39FC, 0x5D3A08, ...): creature types to hunt, item types
 /// to collect, and a third list. Clients set them whole with 0x1D3, 0x1D4 and 0x1D5 and in their 0x1B1 upload; the
-/// server counts kills down in the creature list (0x44E4C0) and serializes all three into the 0x1B1 it answers
-/// 0x1B5 with.
+/// server counts kills and pickups down and serializes all three at the end of the 0x1B1 it answers 0x1B5 with.
 /// </summary>
 public sealed class HuntLists
 {
@@ -57,25 +56,11 @@ public sealed class HuntLists
         }
     }
 
-    /// <summary>The 0x1B1 <paramref name="body"/> with its lists replaced by the current ones.</summary>
-    public byte[] WriteWorldState(ReadOnlySpan<byte> body)
-    {
-        if (TailSize(body) is not { } tail)
-        {
-            return body.ToArray();
-        }
-        var head = body[..^tail];
-        var result = new byte[head.Length + _lists.Sum(l => l.Length)];
-        head.CopyTo(result);
-        var offset = head.Length;
-        for (var i = 0; i < _lists.Length; i++)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(WorldStateCounts + i * 4), _lists[i].Length / EntrySizes[i]);
-            _lists[i].CopyTo(result, offset);
-            offset += _lists[i].Length;
-        }
-        return result;
-    }
+    /// <summary>The number of entries of list A, B or C (0..2).</summary>
+    public int Count(int list) => _lists[list].Length / EntrySizes[list];
+
+    /// <summary>The entries of list A, B or C (0..2), as the world state carries them.</summary>
+    public ReadOnlySpan<byte> List(int list) => _lists[list];
 
     public ReadOnlySpan<byte> Items => _lists[1];
 

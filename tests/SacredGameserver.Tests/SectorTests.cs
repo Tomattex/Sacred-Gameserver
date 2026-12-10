@@ -197,18 +197,41 @@ public class SectorTests
         await using var server = await TestServer.StartAsync(new ServerOptions());
         await using var host = await JoinAsync(server, "Host");
         await using var joiner = await JoinAsync(server, "Joiner");
-        foreach (ushort type in new ushort[] { 0x1B2, 0x1B4, 0x1B3, 0x1B1 })
+        // Uploads with every count 0, but a 0x1B2 with one death record; 0x1B1 always carries its three blocks.
+        var deaths = new byte[40 + 68];
+        BinaryPrimitives.WriteInt32LittleEndian(deaths.AsSpan(12), 1);
+        deaths[40] = 0x42;
+        var uploads = new Dictionary<ushort, byte[]>
         {
-            await host.SendAsync(GameMessage.Create(type, BitConverter.GetBytes(type), 1, 1));
+            [0x1B2] = deaths,
+            [0x1B4] = new byte[40],
+            [0x1B3] = new byte[40],
+            [0x1B1] = new byte[40 + 0x80 + 0x2198 + 0x1800],
+        };
+        foreach (var (type, body) in uploads)
+        {
+            await host.SendAsync(GameMessage.Create(type, body, 1, 1));
         }
+        var death = new byte[68];
+        death[0] = 0x43;
+        await host.SendAsync(GameMessage.Create(0x1C2, death, 1, 1));
         // A round trip, so the uploads are in before the joiner asks.
         await host.SendAsync(GameMessage.Create(MessageType.TimeSync, new byte[16], 1, 1));
         await host.ReceiveUntilAsync(MessageType.TimeSyncReply);
 
         await joiner.SendAsync(GameMessage.Create(MessageType.WorldStateRequest, [], 2, 2));
-        var state = (await joiner.ReceiveUntilAsync(0x1B1)).Where(m => m.Type is >= 0x1B1 and <= 0x1B4).ToList();
-        Assert.Equal([0x1B2, 0x1B4, 0x1B3, 0x1B1], state.Select(m => (int)m.Type));
-        Assert.All(state, m => Assert.Equal(m.Type, BitConverter.ToUInt16(m.Body)));
+        var state = (await joiner.ReceiveUntilAsync(0x1B1)).Where(m => m.Type is >= 0x1B1 and <= 0x1B4).ToDictionary(m => (int)m.Type);
+        Assert.Equal([0x1B2, 0x1B4, 0x1B3, 0x1B1], state.Keys);
+        // 0x1B2: the uploaded death and the one added since, then the region kill table (h7 = 10).
+        var answer = state[0x1B2].Body;
+        Assert.Equal([2, 10], [BinaryPrimitives.ReadInt32LittleEndian(answer[12..]), BinaryPrimitives.ReadInt32LittleEndian(answer[28..])]);
+        Assert.Equal(40 + 2 * 68 + 80, answer.Length);
+        Assert.Equal([0x42, 0x43], [answer[40], answer[40 + 68]]);
+        Assert.Equal(7500, BinaryPrimitives.ReadInt32LittleEndian(answer[(40 + 2 * 68 + 8)..]));
+        // 0x1B4: no sector flags, the 128-byte table.
+        Assert.Equal(40 + 128, state[0x1B4].Body.Length);
+        Assert.Equal(128, BinaryPrimitives.ReadInt32LittleEndian(state[0x1B4].Body[32..]));
+        Assert.Equal(uploads[0x1B1].Length, state[0x1B1].Body.Length);
         Assert.DoesNotContain(await host.ReceiveForAsync(TimeSpan.FromMilliseconds(300)), m => m.Type is >= 0x1B1 and <= 0x1B5);
     }
 

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace SacredGameserver.Game;
 
 /// <summary>
@@ -23,7 +25,27 @@ public sealed class RegionKills
         new(9, "UI_REGION_UW_LOWER", 7500, [59, 60]),
     ];
 
+    /// <summary>The world state carries the table's first ten entries (0x4D18E9).</summary>
+    public const int TableEntries = 10;
+
     private readonly int[] _left = Regions.Select(r => r.Count).ToArray();
+
+    /// <summary>
+    /// The table's first ten entries as 0x1B2 ends with them: {u32 left, u8 index, u8 flag (under 1000 left), u16 0};
+    /// entry 0 is the empty one.
+    /// </summary>
+    public byte[] Table()
+    {
+        var table = new byte[TableEntries * 8];
+        for (var i = 0; i < Regions.Length && i + 1 < TableEntries; i++)
+        {
+            var entry = table.AsSpan((i + 1) * 8);
+            BinaryPrimitives.WriteInt32LittleEndian(entry, _left[i]);
+            entry[4] = (byte)Regions[i].Index;
+            entry[5] = _left[i] < 1000 ? (byte)1 : (byte)0;
+        }
+        return table;
+    }
 
     /// <summary>
     /// Counts a kill in <paramref name="area"/> and returns what the original broadcasts: the monsters left and the

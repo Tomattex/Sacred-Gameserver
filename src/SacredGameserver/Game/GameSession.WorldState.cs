@@ -9,7 +9,7 @@ public sealed partial class GameSession
     /// <summary>The order the original answers 0x1B5 in (0x4C4C86: 0x4D1470, 0x4D1AB0, 0x4D1FD0, 0x4D2510).</summary>
     private static readonly ushort[] WorldStateTypes = [0x1B2, 0x1B4, 0x1B3, 0x1B1];
 
-    private readonly Dictionary<ushort, byte[]> _worldState = [];
+    private readonly WorldState _worldState = new();
     private RegionKills _regionKills = new();
     private HuntLists _hunt = new();
 
@@ -25,31 +25,50 @@ public sealed partial class GameSession
 
     /// <summary>
     /// 0x1B1..0x1B4: a loading client uploads the world's state (quests, triggers, ...; up to a megabyte each). The
-    /// original parses them into its own state and passes nothing on; this server keeps the last of each.
+    /// original takes any client's, each time, into its own state and passes nothing on. A 0x1B4's sector flags mark
+    /// sectors whose scripts ran (0x400) and that the uploader has loaded (0x800).
     /// </summary>
     private void OnWorldState(Player player, ushort type, ReadOnlySpan<byte> body)
     {
-        _worldState[type] = body.ToArray();
+        if (!_worldState.Read(type, body.ToArray(), out var sectorFlags))
+        {
+            Log.Warning($"{player}: {MessageType.Name(type)} of {body.Length} bytes is cut short, ignored");
+            return;
+        }
         if (type == 0x1B1)
         {
             _hunt.ReadWorldState(body);
+        }
+        foreach (var (sector, flags) in sectorFlags.Where(s => SectorMap.IsValid(s.Sector)))
+        {
+            if ((flags & 0x400) != 0)
+            {
+                _sectors.MarkInitialized(sector);
+            }
+            if ((flags & 0x800) != 0)
+            {
+                _sectors.MarkLoaded(sector, player.Slot);
+            }
         }
         Log.Debug($"{player} uploaded {MessageType.Name(type)}, {body.Length} bytes");
     }
 
     /// <summary>
-    /// 0x1B5, empty: a player entering the world asks for its state; it gets the four messages, origin 0. The
-    /// original serializes its own state, which differs from the upload in places; this server sends the upload
-    /// with the current quest lists.
+    /// 0x1B5, empty: a player entering the world asks for its state; it gets the four messages (of those uploaded),
+    /// origin 0, serialized from the server's state as the original does.
     /// </summary>
     private void OnWorldStateRequest(Player player)
     {
-        foreach (var type in WorldStateTypes)
+        foreach (var type in WorldStateTypes.Where(_worldState.Has))
         {
-            if (_worldState.TryGetValue(type, out var body))
+            var body = type switch
             {
-                Send(player, type, type == 0x1B1 ? _hunt.WriteWorldState(body) : body);
-            }
+                0x1B1 => _worldState.Write1B1(_hunt),
+                0x1B2 => _worldState.Write1B2(_regionKills),
+                0x1B3 => _worldState.Write1B3(),
+                _ => _worldState.Write1B4(),
+            };
+            Send(player, type, body);
         }
         Log.Info($"Sent the world state to {player}");
     }

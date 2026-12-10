@@ -433,10 +433,33 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
   it (`0x172`) and places it (`0x13F`); gold travels in the hero's own update. This server keeps no inventories:
   offered items always fit (state 4, `0x2C` and `0x2D` never happen), and it runs no CheckItem.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
-  up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, ...). The server parses them into its own state and passes
-  nothing on. A client entering the world asks for the state with `0x1B5` (empty, `0x4C4C86`) and gets the four
-  back in that order, origin 0, serialized from the server's state: `0x1B1` equals the upload, the others differ
-  (sizes too). This server keeps the last upload of each and sends that, with its current hunt lists.
+  up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, `0x4D0410`, `0x4D0AE0`). The server takes any client's, each
+  time, into its own state and passes nothing on. A client entering the world asks for the state with `0x1B5`
+  (empty, `0x4C4C86`) and gets the four back in that order, origin 0, serialized from that state (`0x4D1470`,
+  `0x4D1AB0`, `0x4D1FD0`, `0x4D2510`). Each starts with ten u32 counts; most sections are arrays of fixed-size
+  records, replaced by an upload whose count isn't 0 and kept otherwise:
+  - `0x1B1`: three fixed blocks (0x80 bytes, 0x2198 bytes, the 256 factions of 24 bytes), then 368-byte records,
+    a map {u32 key, u32 n, n x 8}, 16-, 36- (the variables) and 16-byte records, a map {u32 key, u32 n, n x 32},
+    the trigger table (20-byte entries `{u32 0xDEAFFEED, u32 id, u16 flags, u16 state, u32, u32}`, which an upload
+    only grows) and the hunt lists A, B, C. The answer has the same format; maps come in key order.
+  - `0x1B2`: records {0x80 bytes, u32 n, n x u32}, 0x80-byte records, per sector {u32 sector, u32 n, n x 76}
+    (each listed sector replaced), the deaths (68 bytes), 72-, 100- and 60-byte records. The answer lists only
+    sectors with records, ascending, sets h7 = 10 and ends with the region kill table's first ten entries
+    `{u32 left, u8 index, u8 flag, u16 0}`.
+  - `0x1B3`: a map {u32 key, u32 n, n x u32}, 292-byte quest entries (the answer carries only each one's dword at
+    +0x120), pairs {u32, u32}, 88-, 280- and 88-byte records, and {u32 name hash, u32 ref} merged into a map that
+    is never cleared (the answer in key order).
+  - `0x1B4`: 80-byte records, pools (variable), 24-byte map icons, 8-, 88-byte records, quests (variable), 188-byte
+    records, then {u32 sector, u32 flags} pairs that only mark sectors whose scripts ran (0x400) and that the
+    uploader has loaded (0x800), and a 128-byte table whose entries 1..15 take entry 0's first dword. The answer
+    has no sector pairs and h8 = 0x80.
+
+  Trigger messages change the state before they go to the players in the world: `0x15D`, `0x185`..`0x188`
+  (faction flags and values), `0x1B9`..`0x1BD`, `0x1BF`, `0x1C0`, `0x1C2`, `0x1C6`..`0x1C9`, `0x1CB`, `0x1CF`,
+  `0x1D0`, as the table under Broadcast modes says. Not applied here: the trigger table's `0x1AE`..`0x1B0` (they
+  run the trigger's state machine), `0x1B7`, `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1CE`, `0x1D1` (functions of the
+  quest manager not looked into), and the name hashes the original adds when objects with names are created.
+  Checked against the original on a recorded session: the four answers are the same bytes but for those hashes.
 - `0x122` (a player's inventory), `0x123` and `0x197` (the client's free refs, `0x4C82C9`, only checked and
   logged): the server keeps them to itself.
 - `0x151`, empty: a player joined (origin: that player).

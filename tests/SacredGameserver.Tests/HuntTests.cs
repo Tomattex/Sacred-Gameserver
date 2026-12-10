@@ -88,11 +88,9 @@ public class HuntTests
         Assert.Equal(HuntResult.NotHunted, hunt.Kill(70));
         hunt.Set(HuntLists.SetItems, Entries((80, 5)));
 
-        var written = hunt.WriteWorldState(upload);
-        Assert.Equal(64 + 76 + 76 + 12, written.Length);
-        Assert.Equal([1u, 1u, 1u], [U32(written, 28), U32(written, 32), U32(written, 36)]);
-        Assert.Equal(2u, U32(written, 64 + 4));
-        Assert.Equal(80u, U32(written, 64 + 76));
-        Assert.Equal(7, written[^12]);
+        Assert.Equal([1, 1, 1], [hunt.Count(0), hunt.Count(1), hunt.Count(2)]);
+        Assert.Equal(2u, U32(hunt.List(0).ToArray(), 4));
+        Assert.Equal(80u, U32(hunt.List(1).ToArray(), 0));
+        Assert.Equal(7, hunt.List(2)[0]);
     }
 }

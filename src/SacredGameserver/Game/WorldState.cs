@@ -1,0 +1,685 @@
+using System.Buffers.Binary;
+
+namespace SacredGameserver.Game;
+
+/// <summary>
+/// The world's state as the original keeps it (the quest and trigger manager 0x5CC3E8 and its tables): set from the
+/// uploads 0x1B1..0x1B4 of any loading client, changed by the trigger messages, and serialized for a player entering
+/// the world (0x4D2510, 0x4D1470, 0x4D1FD0, 0x4D1AB0). Each message starts with ten u32 counts; most sections are
+/// arrays of fixed-size records, replaced by an upload whose count isn't 0 and kept otherwise. Records are kept as
+/// the bytes they travel as.
+/// </summary>
+public sealed class WorldState
+{
+    private const int HeaderSize = 40;
+
+    // 0x1B1 (0x4D0AE0): three fixed blocks, then sections 1..7; the quests' hunt lists (sections 8..10) are kept by
+    // HuntLists.
+    private byte[]? _block1;
+    private byte[]? _block2;
+    private byte[]? _factions;
+    private List<byte[]> _quests1 = [];
+    private SortedDictionary<uint, byte[]> _map1 = [];
+    private List<byte[]> _records1C = [];
+    private List<byte[]> _variables = [];
+    private List<byte[]> _records1E = [];
+    private SortedDictionary<uint, byte[]> _map1F = [];
+    private readonly List<byte[]> _triggers = [];
+
+    // 0x1B2 (0x4CF6B0)
+    private List<byte[]> _named = [];
+    private List<byte[]> _baseTriggers = [];
+    private readonly SortedDictionary<int, byte[]> _sectorRecords = [];
+    private List<byte[]> _deaths = [];
+    private List<byte[]> _nameRefs = [];
+    private List<byte[]> _records2F = [];
+    private List<byte[]> _spawns = [];
+
+    // 0x1B3 (0x4D0410)
+    private SortedDictionary<uint, byte[]> _map3A = [];
+    private List<byte[]> _questEntries = [];
+    private List<byte[]> _pairs = [];
+    private List<byte[]> _records3D = [];
+    private List<byte[]> _records3E = [];
+    private List<byte[]> _mouseOvers3 = [];
+    private readonly SortedDictionary<uint, uint> _nameHashes = [];
+
+    // 0x1B4 (0x4CFD50)
+    private List<byte[]> _records4A = [];
+    private List<byte[]> _pools = [];
+    private List<byte[]> _mapIcons = [];
+    private List<byte[]> _records4D = [];
+    private List<byte[]> _mouseOvers4 = [];
+    private List<byte[]> _quests = [];
+    private List<byte[]> _records4G = [];
+    private readonly byte[] _table4 = new byte[128];
+
+    private readonly HashSet<ushort> _uploaded = [];
+
+    public const int FactionCount = 256;
+    private const int FactionSize = 24;
+    private const int TriggerSize = 20;
+    private const uint TriggerMagic = 0xDEAFFEED;
+
+    /// <summary>Whether a client uploaded that message yet; the server only answers with what it has.</summary>
+    public bool Has(ushort type) => _uploaded.Contains(type);
+
+    public void Clear()
+    {
+        _uploaded.Clear();
+        _block1 = _block2 = _factions = null;
+        foreach (var list in new[] { _quests1, _records1C, _variables, _records1E, _named, _baseTriggers, _deaths, _nameRefs,
+            _records2F, _spawns, _questEntries, _pairs, _records3D, _records3E, _mouseOvers3, _records4A, _pools, _mapIcons,
+            _records4D, _mouseOvers4, _quests, _records4G, _triggers })
+        {
+            list.Clear();
+        }
+        _map1.Clear();
+        _map1F.Clear();
+        _map3A.Clear();
+        _sectorRecords.Clear();
+        _nameHashes.Clear();
+        Array.Clear(_table4);
+    }
+
+    /// <summary>
+    /// A client's upload. Returns the {sector, flags} pairs of a 0x1B4, which only change the sector table (0x400:
+    /// its scripts ran, 0x800: the uploader has it loaded); false if the message is cut short, which changes nothing.
+    /// </summary>
+    public bool Read(ushort type, byte[] body, out List<(int Sector, uint Flags)> sectorFlags)
+    {
+        sectorFlags = [];
+        try
+        {
+            var r = new Reader(body);
+            var h = new uint[10];
+            for (var i = 0; i < h.Length; i++)
+            {
+                h[i] = r.U32();
+            }
+            switch (type)
+            {
+                case 0x1B1:
+                    Read1B1(r, h);
+                    break;
+                case 0x1B2:
+                    Read1B2(r, h);
+                    break;
+                case 0x1B3:
+                    Read1B3(r, h);
+                    break;
+                case 0x1B4:
+                    sectorFlags = Read1B4(r, h);
+                    break;
+                default:
+                    return false;
+            }
+        }
+        catch (EndOfStreamException)
+        {
+            return false;
+        }
+        _uploaded.Add(type);
+        return true;
+    }
+
+    private void Read1B1(Reader r, uint[] h)
+    {
+        var block1 = r.Bytes(0x80);
+        var block2 = r.Bytes(0x2198);
+        var factions = r.Bytes(FactionCount * FactionSize);
+        var quests = r.Records(h[0], 368);
+        var map1 = h[1] != 0 ? r.Map(h[1], 8) : null;
+        var records1C = r.Records(h[2], 16);
+        var variables = r.Records(h[3], 36);
+        var records1E = r.Records(h[4], 16);
+        var map1F = h[5] != 0 ? r.Map(h[5], 32) : null;
+        var triggers = r.Records(h[6], TriggerSize);
+
+        (_block1, _block2, _factions) = (block1, block2, factions);
+        Replace(ref _quests1, quests);
+        _map1 = map1 ?? _map1;
+        Replace(ref _records1C, records1C);
+        Replace(ref _variables, variables);
+        Replace(ref _records1E, records1E);
+        _map1F = map1F ?? _map1F;
+        // The trigger table only grows; the upload overwrites its first entries (0x4C0580, 0x475820).
+        for (var i = 0; i < triggers.Count; i++)
+        {
+            if (i < _triggers.Count)
+            {
+                _triggers[i] = triggers[i];
+            }
+            else
+            {
+                _triggers.Add(triggers[i]);
+            }
+        }
+    }
+
+    private void Read1B2(Reader r, uint[] h)
+    {
+        var named = new List<byte[]>();
+        for (var i = 0u; i < h[0]; i++)
+        {
+            var start = r.Offset;
+            r.Skip(0x80);
+            r.List(4);
+            named.Add(r.From(start));
+        }
+        var baseTriggers = r.Records(h[1], 0x80);
+        var sectors = new List<(int, byte[])>();
+        for (var i = 0u; i < h[2]; i++)
+        {
+            var sector = (int)r.U32();
+            var start = r.Offset;
+            r.List(76);
+            sectors.Add((sector, r.From(start)));
+        }
+        var deaths = r.Records(h[3], 68);
+        var nameRefs = r.Records(h[4], 72);
+        var records2F = r.Records(h[5], 100);
+        var spawns = r.Records(h[6], 60);
+
+        Replace(ref _named, named);
+        Replace(ref _baseTriggers, baseTriggers);
+        foreach (var (sector, records) in sectors)
+        {
+            if (SectorMap.IsValid(sector))
+            {
+                _sectorRecords[sector] = records;
+            }
+        }
+        Replace(ref _deaths, deaths);
+        Replace(ref _nameRefs, nameRefs);
+        Replace(ref _records2F, records2F);
+        Replace(ref _spawns, spawns);
+    }
+
+    private void Read1B3(Reader r, uint[] h)
+    {
+        var map3A = h[0] != 0 ? r.Map(h[0], 4) : null;
+        var questEntries = r.Records(h[1], 292);
+        var pairs = r.Records(h[2], 8);
+        var records3D = r.Records(h[3], 88);
+        var records3E = r.Records(h[4], 280);
+        var mouseOvers = r.Records(h[5], 88);
+        var hashes = new List<(uint, uint)>();
+        for (var i = 0u; i < h[6]; i++)
+        {
+            hashes.Add((r.U32(), r.U32()));
+        }
+
+        _map3A = map3A ?? _map3A;
+        Replace(ref _questEntries, questEntries);
+        Replace(ref _pairs, pairs);
+        Replace(ref _records3D, records3D);
+        Replace(ref _records3E, records3E);
+        Replace(ref _mouseOvers3, mouseOvers);
+        // Merged, never cleared.
+        foreach (var (key, value) in hashes)
+        {
+            _nameHashes[key] = value;
+        }
+    }
+
+    private List<(int, uint)> Read1B4(Reader r, uint[] h)
+    {
+        var records4A = r.Records(h[0], 80);
+        var pools = new List<byte[]>();
+        for (var i = 0u; i < h[1]; i++)
+        {
+            var start = r.Offset;
+            r.Skip(4 + 64 + 20);
+            r.List(4);
+            r.List(4);
+            r.List(4);
+            var n = r.U32();
+            for (var j = 0u; j < n; j++)
+            {
+                r.List(4);
+                r.Skip(24);
+            }
+            pools.Add(r.From(start));
+        }
+        var mapIcons = r.Records(h[2], 24);
+        var records4D = r.Records(h[3], 8);
+        var mouseOvers = r.Records(h[4], 88);
+        var quests = new List<byte[]>();
+        for (var i = 0u; i < h[5]; i++)
+        {
+            var start = r.Offset;
+            ReadQuest(r);
+            quests.Add(r.From(start));
+        }
+        var records4G = r.Records(h[6], 188);
+        var sectorFlags = new List<(int, uint)>();
+        for (var i = 0u; i < h[7]; i++)
+        {
+            sectorFlags.Add(((int)r.U32(), r.U32()));
+        }
+        var table = r.Bytes((int)Math.Min(h[8], (uint)r.Remaining));
+
+        Replace(ref _records4A, records4A);
+        Replace(ref _pools, pools);
+        Replace(ref _mapIcons, mapIcons);
+        Replace(ref _records4D, records4D);
+        Replace(ref _mouseOvers4, mouseOvers);
+        Replace(ref _quests, quests);
+        Replace(ref _records4G, records4G);
+        // h8 counts bytes; then every entry's first dword takes entry 0's (0x4D03C8).
+        table.AsSpan(0, Math.Min(table.Length, _table4.Length)).CopyTo(_table4);
+        for (var i = 1; i < 16; i++)
+        {
+            _table4.AsSpan(0, 4).CopyTo(_table4.AsSpan(i * 8));
+        }
+        return sectorFlags;
+    }
+
+    /// <summary>A quest record (0x1B4 section 6): 24 bytes, u32 n, n x 44 bytes, u32 m, m x u32.</summary>
+    private static void ReadQuest(Reader r)
+    {
+        r.Skip(24);
+        r.List(44);
+        r.List(4);
+    }
+
+    private static void Replace(ref List<byte[]> list, List<byte[]> upload)
+    {
+        if (upload.Count != 0)
+        {
+            list = upload;
+        }
+    }
+
+    /// <summary>0x1B1 as the original answers 0x1B5 (0x4D2510), the hunt lists' counts in h7..h9 and the lists after.</summary>
+    public byte[] Write1B1(HuntLists hunt)
+    {
+        var w = new Writer();
+        w.Header(_quests1.Count, _map1.Count, _records1C.Count, _variables.Count, _records1E.Count, _map1F.Count,
+            _triggers.Count, hunt.Count(0), hunt.Count(1), hunt.Count(2));
+        w.Bytes(_block1 ?? new byte[0x80]);
+        w.Bytes(_block2 ?? new byte[0x2198]);
+        w.Bytes(_factions ?? new byte[FactionCount * FactionSize]);
+        w.Records(_quests1);
+        w.Map(_map1);
+        w.Records(_records1C);
+        w.Records(_variables);
+        w.Records(_records1E);
+        w.Map(_map1F);
+        w.Records(_triggers);
+        for (var i = 0; i < 3; i++)
+        {
+            w.Bytes(hunt.List(i));
+        }
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// 0x1B2 as the original answers 0x1B5 (0x4D1470): the sectors with records in ascending order, h7 = 10 and after
+    /// the sections the first ten entries of the region kill table.
+    /// </summary>
+    public byte[] Write1B2(RegionKills regions)
+    {
+        var w = new Writer();
+        var sectors = _sectorRecords.Where(s => BinaryPrimitives.ReadUInt32LittleEndian(s.Value) != 0).ToList();
+        w.Header(_named.Count, _baseTriggers.Count, sectors.Count, _deaths.Count, _nameRefs.Count, _records2F.Count,
+            _spawns.Count, RegionKills.TableEntries, 0, 0);
+        w.Records(_named);
+        w.Records(_baseTriggers);
+        foreach (var (sector, records) in sectors)
+        {
+            w.U32((uint)sector);
+            w.Bytes(records);
+        }
+        w.Records(_deaths);
+        w.Records(_nameRefs);
+        w.Records(_records2F);
+        w.Records(_spawns);
+        w.Bytes(regions.Table());
+        return w.ToArray();
+    }
+
+    /// <summary>0x1B3 as the original answers 0x1B5 (0x4D1FD0): of each quest entry only its dword at +0x120.</summary>
+    public byte[] Write1B3()
+    {
+        var w = new Writer();
+        w.Header(_map3A.Count, _questEntries.Count, _pairs.Count, _records3D.Count, _records3E.Count, _mouseOvers3.Count,
+            _nameHashes.Count, 0, 0, 0);
+        w.Map(_map3A);
+        foreach (var entry in _questEntries)
+        {
+            w.Bytes(entry.AsSpan(0x120, 4));
+        }
+        w.Records(_pairs);
+        w.Records(_records3D);
+        w.Records(_records3E);
+        w.Records(_mouseOvers3);
+        foreach (var (key, value) in _nameHashes)
+        {
+            w.U32(key);
+            w.U32(value);
+        }
+        return w.ToArray();
+    }
+
+    /// <summary>0x1B4 as the original answers 0x1B5 (0x4D1AB0): no sector flags, then the 128-byte table.</summary>
+    public byte[] Write1B4()
+    {
+        var w = new Writer();
+        w.Header(_records4A.Count, _pools.Count, _mapIcons.Count, _records4D.Count, _mouseOvers4.Count, _quests.Count,
+            _records4G.Count, 0, _table4.Length, 0);
+        w.Records(_records4A);
+        w.Records(_pools);
+        w.Records(_mapIcons);
+        w.Records(_records4D);
+        w.Records(_mouseOvers4);
+        w.Records(_quests);
+        w.Records(_records4G);
+        w.Bytes(_table4);
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// A trigger message changes the state (main loop 0x4C79AE..0x4C8151; the trigger manager 0x6341A8). Returns
+    /// false for a type this server doesn't apply.
+    /// </summary>
+    public bool Apply(ushort type, ReadOnlySpan<byte> body)
+    {
+        try
+        {
+            switch (type)
+            {
+                case 0x15D:
+                    // {u32 index, 188-byte record} (0x4E0710: grown to index + 1).
+                    SetAt(_records4G, Index(body), body.Slice(4, 188), grow: 1);
+                    return true;
+                case 0x185 or 0x186 when body.Length >= 8 && _factions is not null:
+                {
+                    // Faction flags set / cleared (0x477F10, 0x477F30): entry[index & 0xFF] +8.
+                    var flags = _factions.AsSpan((body[0] & 0xFF) * FactionSize + 8, 4);
+                    var value = BinaryPrimitives.ReadUInt32LittleEndian(flags);
+                    var change = BinaryPrimitives.ReadUInt32LittleEndian(body[4..]);
+                    BinaryPrimitives.WriteUInt32LittleEndian(flags, type == 0x185 ? value | change : value & ~change);
+                    return true;
+                }
+                case 0x187 or 0x188 when body.Length >= 12 && _factions is not null:
+                    ChangeFaction(type == 0x188, body);
+                    return true;
+                case 0x1B9:
+                    // TRIGGER_INSERT_QUEST {u32 ref, quest record} (0x496E70), for an object that exists.
+                    _quests.Add(body[4..(4 + QuestLength(body[4..]))].ToArray());
+                    return true;
+                case 0x1BA:
+                    // TRIGGER_UPDATE_QUESTENTRY {u32 index, 292 bytes} (0x497200: grown by 0x20).
+                    SetAt(_questEntries, Index(body), body.Slice(4, 292), grow: 0x20);
+                    return true;
+                case 0x1BB:
+                    // {u32 index, pool record} (0x497740).
+                    SetAt(_pools, Index(body), body[4..PoolLength(body[4..])], grow: 1);
+                    return true;
+                case 0x1BC:
+                    // NW_TRIGGER_UPDATE_QUESTDB {u32 index, quest record} (0x497430: grown by 0x20).
+                    SetAt(_quests, Index(body), body[4..(4 + QuestLength(body[4..]))], grow: 0x20);
+                    return true;
+                case 0x1BD:
+                    // {u32 index, 368 bytes} (0x497650).
+                    SetAt(_quests1, Index(body), body.Slice(4, 368), grow: 1);
+                    return true;
+                case 0x1BF:
+                {
+                    // {i32 index, 100 bytes} (0x496D20): -1 appends, an index past the end is ignored.
+                    var index = BinaryPrimitives.ReadInt32LittleEndian(body);
+                    var record = body.Slice(4, 100).ToArray();
+                    if (index == -1)
+                    {
+                        _records2F.Add(record);
+                    }
+                    else if (index >= 0 && index < _records2F.Count)
+                    {
+                        _records2F[index] = record;
+                    }
+                    return true;
+                }
+                case 0x1C0:
+                {
+                    // {u32 id, char name[]} (0x496DB0): the last record with that id and name goes.
+                    var id = BinaryPrimitives.ReadUInt32LittleEndian(body);
+                    var name = CString(body[4..]).ToArray();
+                    var i = _records2F.FindLastIndex(r => BinaryPrimitives.ReadUInt32LittleEndian(r) == id && CString(r.AsSpan(4)).SequenceEqual(name));
+                    if (i >= 0)
+                    {
+                        _records2F.RemoveAt(i);
+                    }
+                    return true;
+                }
+                case 0x1C2:
+                    // TRIGGER_INSERT_DEATH, a 68-byte record (0x497C40).
+                    _deaths.Add(body[..68].ToArray());
+                    return true;
+                case 0x1C6:
+                    // TRIGGER_INSERT_VARIS, a 36-byte record (0x497D30).
+                    _variables.Add(body[..36].ToArray());
+                    return true;
+                case 0x1C7:
+                    // {u32 index, 36 bytes} (0x497DA0: grown by 0x20).
+                    SetAt(_variables, Index(body), body.Slice(4, 36), grow: 0x20);
+                    return true;
+                case 0x1C8:
+                    // {u32 index, 80 bytes} (0x497ED0: grown by 0x20).
+                    SetAt(_records4A, Index(body), body.Slice(4, 80), grow: 0x20);
+                    return true;
+                case 0x1C9:
+                    // {u32 v}: the first dword of all 16 entries of the table.
+                    for (var i = 0; i < 16; i++)
+                    {
+                        body[..4].CopyTo(_table4.AsSpan(i * 8));
+                    }
+                    return true;
+                case 0x1CB:
+                    // TRIGGER_INSERT_MAPICON, a 24-byte record (0x4980C0).
+                    _mapIcons.Add(body[..24].ToArray());
+                    return true;
+                case 0x1CF:
+                    // TRIGGER_INSERT_SPAWNRENEW, a 60-byte record (0x498420).
+                    _spawns.Add(body[..60].ToArray());
+                    return true;
+                case 0x1D0:
+                {
+                    // TRIGGER_INSERT_MOUSEOVER, an 88-byte record keyed by its u16 +0, +2, +4 (0x498280): appended to
+                    // each of its two lists that lacks the key.
+                    var record = body[..88].ToArray();
+                    foreach (var list in new[] { _mouseOvers4, _mouseOvers3 })
+                    {
+                        if (!list.Any(r => r.AsSpan(0, 6).SequenceEqual(record.AsSpan(0, 6))))
+                        {
+                            list.Add(record);
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or EndOfStreamException)
+        {
+            // Too short: the original reads past the message; nothing changes here.
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 0x187 / 0x188 {u32 faction, u32 field, u32 value}: a faction's value is set / raised (0x477900, 0x4779E0),
+    /// the value taken as an unsigned integer. Field 1 is the attitude (+2, a signed byte): set, it is cut at 127 and
+    /// also sets +0xC to 1 + 128 / value; raised, anything outside -127..127 becomes 127. Fields 2..4 are the floats
+    /// +0xC, +0x10, +0x14.
+    /// </summary>
+    private void ChangeFaction(bool add, ReadOnlySpan<byte> body)
+    {
+        var entry = _factions.AsSpan((body[0] & 0xFF) * FactionSize, FactionSize);
+        var field = BinaryPrimitives.ReadUInt16LittleEndian(body[4..]);
+        var value = (float)BinaryPrimitives.ReadUInt32LittleEndian(body[8..]);
+        switch (field)
+        {
+            case 1 when add:
+            {
+                var raised = (int)((sbyte)entry[2] + value);
+                entry[2] = (byte)(raised is < -127 or > 127 ? 127 : raised);
+                break;
+            }
+            case 1:
+                value = Math.Min(value, 127f);
+                entry[2] = (byte)(sbyte)(int)value;
+                BinaryPrimitives.WriteSingleLittleEndian(entry[0xC..], 1f / (value / 128f) + 1f);
+                break;
+            case 2 or 3 or 4:
+            {
+                var at = entry[(0xC + (field - 2) * 4)..];
+                BinaryPrimitives.WriteSingleLittleEndian(at, add ? BinaryPrimitives.ReadSingleLittleEndian(at) + value : value);
+                break;
+            }
+        }
+    }
+
+    private static int Index(ReadOnlySpan<byte> body) => (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(body), 0x100000);
+
+    /// <summary>Sets a record, growing the list first by <paramref name="grow"/> past the index (new records zeroed).</summary>
+    private static void SetAt(List<byte[]> list, int index, ReadOnlySpan<byte> record, int grow)
+    {
+        if (index >= list.Count)
+        {
+            var size = record.Length;
+            while (list.Count < index + grow)
+            {
+                list.Add(new byte[size]);
+            }
+        }
+        list[index] = record.ToArray();
+    }
+
+    private static int QuestLength(ReadOnlySpan<byte> data)
+    {
+        var r = new Reader(data.ToArray());
+        ReadQuest(r);
+        return r.Offset;
+    }
+
+    private static int PoolLength(ReadOnlySpan<byte> data)
+    {
+        var r = new Reader(data.ToArray());
+        r.Skip(4 + 64 + 20);
+        r.List(4);
+        r.List(4);
+        r.List(4);
+        var n = r.U32();
+        for (var j = 0u; j < n; j++)
+        {
+            r.List(4);
+            r.Skip(24);
+        }
+        return r.Offset;
+    }
+
+    private static ReadOnlySpan<byte> CString(ReadOnlySpan<byte> data)
+    {
+        var end = data.IndexOf((byte)0);
+        return end < 0 ? data : data[..end];
+    }
+
+    private sealed class Reader(byte[] data)
+    {
+        public int Offset { get; private set; }
+        public int Remaining => data.Length - Offset;
+
+        public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
+
+        public void Skip(long n) => Take(n);
+
+        public byte[] Bytes(long n) => Take(n).ToArray();
+
+        public byte[] From(int start) => data[start..Offset];
+
+        /// <summary>u32 n, then n records of <paramref name="size"/> bytes.</summary>
+        public void List(int size) => Take(U32() * (long)size);
+
+        public List<byte[]> Records(uint count, int size)
+        {
+            if (count * (long)size > Remaining)
+            {
+                throw new EndOfStreamException();
+            }
+            var list = new List<byte[]>((int)count);
+            for (var i = 0u; i < count; i++)
+            {
+                list.Add(Bytes(size));
+            }
+            return list;
+        }
+
+        /// <summary>count x {u32 key, u32 n, n x size}, the last of a key kept.</summary>
+        public SortedDictionary<uint, byte[]> Map(uint count, int size)
+        {
+            var map = new SortedDictionary<uint, byte[]>();
+            for (var i = 0u; i < count; i++)
+            {
+                var key = U32();
+                var start = Offset;
+                List(size);
+                map[key] = From(start);
+            }
+            return map;
+        }
+
+        private ReadOnlySpan<byte> Take(long n)
+        {
+            if (n < 0 || n > Remaining)
+            {
+                throw new EndOfStreamException();
+            }
+            var span = data.AsSpan(Offset, (int)n);
+            Offset += (int)n;
+            return span;
+        }
+    }
+
+    private sealed class Writer
+    {
+        private readonly MemoryStream _stream = new();
+
+        public void U32(uint value)
+        {
+            Span<byte> b = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b, value);
+            _stream.Write(b);
+        }
+
+        public void Header(params int[] counts)
+        {
+            foreach (var c in counts)
+            {
+                U32((uint)c);
+            }
+        }
+
+        public void Bytes(ReadOnlySpan<byte> data) => _stream.Write(data);
+
+        public void Records(List<byte[]> records)
+        {
+            foreach (var r in records)
+            {
+                _stream.Write(r);
+            }
+        }
+
+        public void Map(SortedDictionary<uint, byte[]> map)
+        {
+            foreach (var (key, value) in map)
+            {
+                U32(key);
+                _stream.Write(value);
+            }
+        }
+
+        public byte[] ToArray() => _stream.ToArray();
+    }
+}
