@@ -77,13 +77,43 @@ public sealed class HuntLists
         return result;
     }
 
+    public ReadOnlySpan<byte> Items => _lists[1];
+
+    /// <summary>A creature of <paramref name="type"/> was killed: it counts down in the creature list (0x44E4C0).</summary>
+    public HuntResult Kill(uint type) => CountDown(0, type);
+
     /// <summary>
-    /// A creature of <paramref name="type"/> was killed (0x44E4C0): its entry counts down, and goes when none are
-    /// left, the last entry taking its place.
+    /// An item of <paramref name="type"/> was picked up: it counts down in the item list (0x44E5B0). Before that,
+    /// every item entry of a creature type (classes 2, 3 and 0x20; only 3 has types) takes the type the first
+    /// matching entry of the third list {u32 from, u32 to, u32} maps it to, for good.
     /// </summary>
-    public HuntResult Kill(uint type)
+    public HuntResult Collect(uint type)
     {
-        var list = _lists[0];
+        var items = _lists[1];
+        var other = _lists[2];
+        for (var offset = 0; offset < items.Length; offset += EntrySize)
+        {
+            var entry = BinaryPrimitives.ReadUInt32LittleEndian(items.AsSpan(offset));
+            if (!ObjectTypes.IsCreature(entry))
+            {
+                continue;
+            }
+            for (var map = 0; map < other.Length; map += OtherEntrySize)
+            {
+                if (BinaryPrimitives.ReadUInt32LittleEndian(other.AsSpan(map)) == entry)
+                {
+                    other.AsSpan(map + 4, 4).CopyTo(items.AsSpan(offset));
+                    break;
+                }
+            }
+        }
+        return CountDown(1, type);
+    }
+
+    /// <summary>The type's entry counts down, and goes when none are left, the last entry taking its place.</summary>
+    private HuntResult CountDown(int index, uint type)
+    {
+        var list = _lists[index];
         for (var offset = 0; offset < list.Length; offset += EntrySize)
         {
             if (BinaryPrimitives.ReadUInt32LittleEndian(list.AsSpan(offset)) != type)
@@ -97,7 +127,7 @@ public sealed class HuntLists
                 return HuntResult.Counted;
             }
             list.AsSpan(list.Length - EntrySize).CopyTo(list.AsSpan(offset));
-            _lists[0] = list[..^EntrySize];
+            _lists[index] = list[..^EntrySize];
             return HuntResult.Done;
         }
         return HuntResult.NotHunted;

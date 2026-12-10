@@ -196,6 +196,9 @@ public sealed partial class GameSession
             case 0x140 or 0x147:
                 OnDrop(player, message);
                 return;
+            case PickUp:
+                OnPickUp(player, message);
+                return;
             case 0x172:
                 OnRequestOwner(player, body);
                 return;

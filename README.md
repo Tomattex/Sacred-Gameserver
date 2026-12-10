@@ -22,7 +22,8 @@ Early. What works:
   have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
   host handover, ignoring a player's chat) are answered here
 - Parties: joining, invitations, leaving, the leader; party messages reach the members
-- Kills: region kill counters, and the quests' lists of creatures to hunt with their announcements
+- Kills and pickups: region kill counters, and the quests' lists of creatures to hunt and items to collect with
+  their announcements; picking up an item makes it the picker's, a carried one is refused
 - The original's cheat checks: the level requirement of the session's difficulty, heroes changing type; off with
   `--insecure`
 - Registering at a lobby server (tested with the [Sacred Gold LobbyServer](https://github.com/kryotek777/Sacred-Gold-LobbyServer)):

@@ -132,6 +132,8 @@ public sealed partial class GameSession
 
         [0x14C] = new(Route.HeroInSector, RouteObject.SenderHero),
 
+        [0x141] = new(Route.SectorAndKnown, RouteObject.SenderHero),
+
         [0x113] = new(Route.SectorAndKnown),
         [0x119] = new(Route.SectorAndKnown),
         [0x11C] = new(Route.SectorAndKnown),
@@ -215,15 +217,24 @@ public sealed partial class GameSession
             case Route.ToSlot or Route.ToSlotOrInWorld:
                 return;
         }
-        var bytes = GameMessage.Create(message.Type, body, origin);
-        foreach (var p in Recipients(route, reference, sender))
+        SendTo(route, reference, sender, toSender: false, message.Type, body, origin);
+    }
+
+    /// <summary>Sends a message to the players a route reaches.</summary>
+    private void SendTo(Route route, int reference, Player sender, bool toSender, ushort type, ReadOnlySpan<byte> body, int origin)
+    {
+        var bytes = GameMessage.Create(type, body, origin);
+        foreach (var p in Recipients(route, reference, sender, toSender))
         {
             Send(p, (byte[])bytes.Clone());
         }
     }
 
-    /// <summary>The players a route reaches (0x4D3EA0); without a sector, the sector routes become mode 6 (0x4D3FC1).</summary>
-    private IEnumerable<Player> Recipients(Route route, int reference, Player sender)
+    /// <summary>
+    /// The players a route reaches (0x4D3EA0), the sender only if <paramref name="toSender"/>; without a sector, the
+    /// sector routes become mode 6 (0x4D3FC1).
+    /// </summary>
+    private IEnumerable<Player> Recipients(Route route, int reference, Player sender, bool toSender = false)
     {
         var sector = 0;
         if (route is Route.SectorLoaded or Route.HeroInSector or Route.SectorAndKnown)
@@ -236,7 +247,7 @@ public sealed partial class GameSession
         }
         foreach (var p in Players)
         {
-            if (p == sender || !p.IsReady)
+            if (p == sender && !toSender || !p.IsReady)
             {
                 continue;
             }

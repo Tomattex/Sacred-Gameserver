@@ -16,6 +16,17 @@ public sealed partial class GameSession
     /// <summary>Creatures carry 19 equipment slots (creature +0x1A4).</summary>
     private const int EquipmentSlots = 0x13;
 
+    // Picking up (0x4C6E88): 0x142 tells the players that have the item it is gone, or that it already was; 0x143
+    // confirms it to the picker. An item of the quest list of items to collect gets the picker 0x1A2 {u32 ref, u32
+    // type} (more of it left) or 0x1A3 (the last one), and those around its hero 0x1A0 {u32 type} or the text 0x19E.
+    private const ushort PickUp = 0x141;
+    private const ushort ItemTaken = 0x142;
+    private const ushort PickedUp = 0x143;
+    private const ushort CollectCounted = 0x1A0;
+    private const ushort Collected = 0x1A2;
+    private const ushort CollectDone = 0x1A3;
+    private const uint CollectDoneText = 0x44EB;
+
     /// <summary>
     /// UpdateSector for one object (0x4CD040): the players in the world that don't have it get it with origin 0. A
     /// carried (ethereal) object goes to all of them, placed nowhere unless it is a creature; one in the world to
@@ -113,6 +124,69 @@ public sealed partial class GameSession
             BinaryPrimitives.ReadUInt16LittleEndian(body[16..]));
         UpdateObject(reference);
         PassOn(player, message);
+    }
+
+    /// <summary>
+    /// 0x141 {u32 item, f32 facing}: the player's hero picks up an item (0x4C6E88). The players around the hero get
+    /// the message first, whatever follows. There is no distance or owner check: an item in the world becomes the
+    /// picker's and is carried (ethereal); one already carried is refused to everyone that has it.
+    /// </summary>
+    private void OnPickUp(Player player, GameMessage message)
+    {
+        PassOn(player, message);
+        var body = message.Body;
+        if (body.Length < 4 || !_world.Contains(player.Slot))
+        {
+            return;
+        }
+        var item = BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (!_world.Contains(item))
+        {
+            Log.Debug($"{player}: PICKUP of #{item}, which doesn't exist");
+            return;
+        }
+        var origin = OriginOf(player, message);
+        if ((_world.FlagsAndSector(item).Flags & WorldCache.Ethereal) != 0)
+        {
+            Log.Debug($"{player}: PICKUP of #{item}, which is already ethereal");
+            SendTo(Route.KnowsObject, item, player, toSender: true, ItemTaken, body, origin);
+            return;
+        }
+        _world.ChangeFlags(item, WorldCache.Ethereal, 0);
+        if (_world.OwnerOf(item) != player.Slot)
+        {
+            _refs.Claim(player.Slot, [item]);
+            SetOwner(item, player);
+        }
+
+        var type = _world.TypeOf(item) ?? 0;
+        var result = _hunt.Collect(type);
+        if (result == HuntResult.NotHunted)
+        {
+            Send(player, PickedUp, body, origin);
+        }
+        else
+        {
+            Log.Info($"{player} collected quest item type {type} ({result})");
+            Span<byte> picked = stackalloc byte[8];
+            BinaryPrimitives.WriteInt32LittleEndian(picked, item);
+            BinaryPrimitives.WriteUInt32LittleEndian(picked[4..], type);
+            Send(player, result == HuntResult.Done ? CollectDone : Collected, picked, origin);
+            Multicast(HuntLists.SetItems, _hunt.Items, origin, p => p.State == PlayerState.InGame);
+            if (result == HuntResult.Done)
+            {
+                Span<byte> text = stackalloc byte[12];
+                BinaryPrimitives.WriteUInt32LittleEndian(text, 0x10);
+                BinaryPrimitives.WriteUInt32LittleEndian(text[4..], 3);
+                BinaryPrimitives.WriteUInt32LittleEndian(text[8..], CollectDoneText);
+                SendTo(Route.SectorLoaded, player.Slot, player, toSender: false, HuntMessage, text, origin);
+            }
+            else
+            {
+                SendTo(Route.SectorLoaded, player.Slot, player, toSender: true, CollectCounted, picked[4..], origin);
+            }
+        }
+        SendTo(Route.KnowsObject, item, player, toSender: false, ItemTaken, body, origin);
     }
 
     /// <summary>

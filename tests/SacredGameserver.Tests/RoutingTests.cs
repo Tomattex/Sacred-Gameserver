@@ -118,6 +118,53 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task PickingUpCountsQuestItemsAndTellsThePlayersThatHaveTheItem()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        foreach (var item in new[] { 0x40, 0x41, 0x42 })
+        {
+            await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(item, item == 0x42 ? 1700 : 1757, 100), 1, 1));
+        }
+        var hunt = new byte[76];
+        BinaryPrimitives.WriteInt32LittleEndian(hunt, 1757);
+        BinaryPrimitives.WriteInt32LittleEndian(hunt.AsSpan(4), 2);
+        await host.SendAsync(GameMessage.Create(HuntLists.SetItems, hunt, 1, 1));
+        await host.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(HuntLists.SetItems);
+
+        // One of two: the picker owns the item now, both hear the count, the host that the item is gone.
+        await joiner.SendAsync(GameMessage.Create(0x141, BitConverter.GetBytes(0x40), 2, 2));
+        var picker = await joiner.ReceiveUntilAsync(0x1A0);
+        Assert.Equal(
+            [MessageType.ObjectOwner, (ushort)0x1A2, HuntLists.SetItems, (ushort)0x1A0],
+            picker.Select(m => m.Type).Where(t => t is 0x171 or 0x1A2 or 0x1D4 or 0x1A0 or 0x142 or 0x143));
+        var other = await host.ReceiveUntilAsync(0x142);
+        Assert.Equal([0x141, 0x171, 0x1D4, 0x1A0, 0x142],
+            other.Select(m => (int)m.Type).Where(t => t is 0x141 or 0x171 or 0x1A2 or 0x1D4 or 0x1A0 or 0x142));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(other.Single(m => m.Type == 0x1D4).Body[4..]));
+
+        // Already carried: everyone that has it is told, the picker too.
+        await host.SendAsync(GameMessage.Create(0x141, BitConverter.GetBytes(0x40), 1, 1));
+        await host.ReceiveUntilAsync(0x142);
+        await joiner.ReceiveUntilAsync(0x142);
+
+        // The last one: the list is empty and the others nearby get the text.
+        await host.SendAsync(GameMessage.Create(0x141, BitConverter.GetBytes(0x41), 1, 1));
+        var last = await host.ReceiveUntilAsync(HuntLists.SetItems);
+        Assert.Contains(last, m => m.Type == 0x1A3);
+        Assert.Equal(0, last[^1].Body.Length);
+        Assert.Contains(await joiner.ReceiveUntilAsync(0x142), m => m.Type == 0x19E);
+
+        // Not a quest item: only the picker's confirmation.
+        await host.SendAsync(GameMessage.Create(0x141, BitConverter.GetBytes(0x42), 1, 1));
+        await host.ReceiveUntilAsync(0x143);
+    }
+
+    [Fact]
     public async Task AskingForAnObjectMakesThePlayerItsOwner()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

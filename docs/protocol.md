@@ -353,8 +353,21 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     sector loaded `0x19E {u32 0x10, u32 3, u32 0x44DF}` (a text id).
 
   Origins are those of the `0x17D`. `0x1D2 {u32 ref, u32 type}` changes a creature's type in the server's copy
-  and goes to the other players in the world. Picking up an item of list B (`0x141`) is announced the same way
-  (`0x1A2`, `0x1A3`, `0x1D4`, `0x19E` with `0x44EB`, `0x1A0`); not implemented here.
+  and goes to the other players in the world.
+- `0x141 {u32 item, f32 facing}`: the sender's hero picks up an item (`0x4C6E88`). In order:
+  1. the message goes to the players around the hero (mode 8 on the hero), whatever follows;
+  2. no hero, or no such item: nothing more;
+  3. an item already carried (ethereal): `0x142` with the same body to everyone that has the item, the sender
+     included; nothing more;
+  4. the item is carried (flag 0x2) and, if someone else owned it, the sender's (`0x171` to everyone that has it);
+  5. list B counts it down (`0x44E5B0`; before that, entries of a creature type take the type the first list C
+     entry `{u32 from, u32 to, u32}` maps them to, for good). One of several: the sender gets `0x1A2 {u32 item,
+     u32 type}`, every player in the world `0x1D4` (list B), the players around the hero, the sender included,
+     `0x1A0 {u32 type}`. The last one: `0x1A3 {u32 item, u32 type}`, `0x1D4`, and the others around the hero
+     `0x19E {u32 0x10, u32 3, u32 0x44EB}`. Not in the list: the sender gets `0x143` with the same body;
+  6. `0x142` with the same body to the other players that have the item.
+
+  All of these but `0x171` keep the message's origin. There is no distance check and no check of the owner.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
   up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, ...). The server parses them into its own state and passes
   nothing on. A client entering the world asks for the state with `0x1B5` (empty, `0x4C4C86`) and gets the four
@@ -392,7 +405,7 @@ The original has no switch for them; this server skips them with `--insecure`.
 - Not implemented here: destroying an equipped item kicks the hero's player with reason 14 (`0x4C4D86`); items
   set with `0x13F` and traded are recomputed from their definition (CheckItem `0x40F840`), and changed ones
   repaired or made ethereal; updates from a player that doesn't own the object are refused unless it is a
-  creature (`0x4CE91D`); a second pickup of an ethereal item is refused with `0x142`.
+  creature (`0x4CE91D`).
 
 ### Broadcast modes
 
@@ -420,7 +433,7 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 5 | `0x128`, `0x145` |
 | 6 | `0x114`, `0x127`, `0x12E`, `0x173`, `0x175`, `0x177` (its second dword), `0x17A`, `0x1A6`, `0x1A9` |
 | 7, the sender's hero | `0x14C` (a loop over the slots, `0x4C70D7`) |
-| 8 | `0x113`, `0x119`, `0x11C`..`0x121`, `0x126`, `0x12F`, `0x13C`, `0x140`, `0x146`, `0x147`, `0x15E` / `0x160` of a creature, `0x161`..`0x165`, `0x170`, `0x174`, `0x178`, `0x179`, `0x17B`, `0x17C`, `0x183` |
+| 8 | `0x141` (on the sender's hero), `0x113`, `0x119`, `0x11C`..`0x121`, `0x126`, `0x12F`, `0x13C`, `0x140`, `0x146`, `0x147`, `0x15E` / `0x160` of a creature, `0x161`..`0x165`, `0x170`, `0x174`, `0x178`, `0x179`, `0x17B`, `0x17C`, `0x183` |
 | the slot in the first dword, the sender too | `0x180`; `0x18E`..`0x195`, where 0 means mode 2 |
 | 2 | every other type the original handles |
 
