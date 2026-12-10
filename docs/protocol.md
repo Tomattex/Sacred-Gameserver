@@ -456,10 +456,20 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 
   Trigger messages change the state before they go to the players in the world: `0x15D`, `0x185`..`0x188`
   (faction flags and values), `0x1B9`..`0x1BD`, `0x1BF`, `0x1C0`, `0x1C2`, `0x1C6`..`0x1C9`, `0x1CB`, `0x1CF`,
-  `0x1D0`, as the table under Broadcast modes says. Not applied here: the trigger table's `0x1AE`..`0x1B0` (they
-  run the trigger's state machine), `0x1B7`, `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1CE`, `0x1D1` (functions of the
-  quest manager not looked into), and the name hashes the original adds when objects with names are created.
-  Checked against the original on a recorded session: the four answers are the same bytes but for those hashes.
+  `0x1D0`, as the table under Broadcast modes says, and:
+  - `0x1AE {u32 id, u32, u32 state, char name[]}` and `0x1B7 {u32 ref, char name[]}` name a trigger and an object
+    (`0x44D710`) in the 72-byte records `{char name[64], u32 id, u32 ref}` of `0x1B2`: the first with that name,
+    compared without case, takes the new spelling, the id if it had none (0 or -1) and the ref if not 0; with none,
+    one is added. `0x1B7` passes id -1, `0x1AE` its id (0: the next trigger's).
+  - `0x1CE {u32 n, u32 value, {u32 x, u32 y, u32 z}[100]}` (`0x44D0E0`): each of the first n (100 at most) sets the
+    pair with key `((x << 14 | y) << 4) | (z < 2 ? 0 : z)` in `0x1B3` to the value; one that has it already ends
+    the run.
+
+  Not applied here: the trigger table's entries for `0x1AE`..`0x1B0` (they run the trigger's state machine,
+  `0x4754C0`), `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1D1` (functions of the quest manager not looked into), and
+  what the original adds to `0x1B3`'s first map and name hashes when objects are created. Checked against the
+  original on a recorded session: `0x1B1` and `0x1B4` are the same bytes, `0x1B2` but for the stack bytes the
+  original leaves after a new name, `0x1B3` but for those maps.
 - `0x122` (a player's inventory), `0x123` and `0x197` (the client's free refs, `0x4C82C9`, only checked and
   logged): the server keeps them to itself.
 - `0x151`, empty: a player joined (origin: that player).

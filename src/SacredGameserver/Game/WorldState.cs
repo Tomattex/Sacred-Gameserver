@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace SacredGameserver.Game;
 
@@ -38,7 +39,7 @@ public sealed class WorldState
     // 0x1B3 (0x4D0410)
     private SortedDictionary<uint, byte[]> _map3A = [];
     private List<byte[]> _questEntries = [];
-    private List<byte[]> _pairs = [];
+    private SortedDictionary<uint, uint> _pairs = [];
     private List<byte[]> _records3D = [];
     private List<byte[]> _records3E = [];
     private List<byte[]> _mouseOvers3 = [];
@@ -69,7 +70,7 @@ public sealed class WorldState
         _uploaded.Clear();
         _block1 = _block2 = _factions = null;
         foreach (var list in new[] { _quests1, _records1C, _variables, _records1E, _named, _baseTriggers, _deaths, _nameRefs,
-            _records2F, _spawns, _questEntries, _pairs, _records3D, _records3E, _mouseOvers3, _records4A, _pools, _mapIcons,
+            _records2F, _spawns, _questEntries, _records3D, _records3E, _mouseOvers3, _records4A, _pools, _mapIcons,
             _records4D, _mouseOvers4, _quests, _records4G, _triggers })
         {
             list.Clear();
@@ -77,6 +78,7 @@ public sealed class WorldState
         _map1.Clear();
         _map1F.Clear();
         _map3A.Clear();
+        _pairs.Clear();
         _sectorRecords.Clear();
         _nameHashes.Clear();
         Array.Clear(_table4);
@@ -200,7 +202,16 @@ public sealed class WorldState
     {
         var map3A = h[0] != 0 ? r.Map(h[0], 4) : null;
         var questEntries = r.Records(h[1], 292);
-        var pairs = r.Records(h[2], 8);
+        SortedDictionary<uint, uint>? pairs = null;
+        if (h[2] != 0)
+        {
+            // A tree, cleared and refilled; a key given twice keeps its first value (0x453750).
+            pairs = [];
+            for (var i = 0u; i < h[2]; i++)
+            {
+                pairs.TryAdd(r.U32(), r.U32());
+            }
+        }
         var records3D = r.Records(h[3], 88);
         var records3E = r.Records(h[4], 280);
         var mouseOvers = r.Records(h[5], 88);
@@ -212,7 +223,7 @@ public sealed class WorldState
 
         _map3A = map3A ?? _map3A;
         Replace(ref _questEntries, questEntries);
-        Replace(ref _pairs, pairs);
+        _pairs = pairs ?? _pairs;
         Replace(ref _records3D, records3D);
         Replace(ref _records3E, records3E);
         Replace(ref _mouseOvers3, mouseOvers);
@@ -351,7 +362,11 @@ public sealed class WorldState
         {
             w.Bytes(entry.AsSpan(0x120, 4));
         }
-        w.Records(_pairs);
+        foreach (var (key, value) in _pairs)
+        {
+            w.U32(key);
+            w.U32(value);
+        }
         w.Records(_records3D);
         w.Records(_records3E);
         w.Records(_mouseOvers3);
@@ -406,6 +421,25 @@ public sealed class WorldState
                 case 0x187 or 0x188 when body.Length >= 12 && _factions is not null:
                     ChangeFaction(type == 0x188, body);
                     return true;
+                case 0x1AE:
+                {
+                    // {u32 id, u32, u32 state, char name[]} (0x4C79AE): a trigger (id 0: the next one) gets its name.
+                    // The trigger table's own entry, which its state machine sets up, is left alone.
+                    var id = BinaryPrimitives.ReadUInt32LittleEndian(body);
+                    RegisterName(CString(body[12..]), id != 0 ? id : (uint)_triggers.Count, 0);
+                    return true;
+                }
+                case 0x1B7:
+                {
+                    // TRIGGER_INSERT_TRGNAMENUMREF {u32 ref, char name[]} (0x496CD0).
+                    var reference = BinaryPrimitives.ReadUInt32LittleEndian(body);
+                    var name = CString(body[4..]);
+                    if (reference != 0 && name.Length > 0)
+                    {
+                        RegisterName(name, uint.MaxValue, reference);
+                    }
+                    return true;
+                }
                 case 0x1B9:
                     // TRIGGER_INSERT_QUEST {u32 ref, quest record} (0x496E70), for an object that exists.
                     _quests.Add(body[4..(4 + QuestLength(body[4..]))].ToArray());
@@ -480,6 +514,26 @@ public sealed class WorldState
                     // TRIGGER_INSERT_MAPICON, a 24-byte record (0x4980C0).
                     _mapIcons.Add(body[..24].ToArray());
                     return true;
+                case 0x1CE:
+                {
+                    // {u32 n, u32 value, {u32 x, u32 y, u32 z}[100]} (0x44D0E0): each of the first n (100 at most) sets
+                    // its key ((x << 14 | y) << 4 | (z < 2 ? 0 : z)) to the value; one that has it already ends the run.
+                    var count = Math.Min(BinaryPrimitives.ReadInt32LittleEndian(body), 100);
+                    var value = BinaryPrimitives.ReadUInt32LittleEndian(body[4..]);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var entry = body.Slice(8 + i * 12, 12);
+                        var z = BinaryPrimitives.ReadUInt32LittleEndian(entry[8..]);
+                        var key = ((BinaryPrimitives.ReadUInt32LittleEndian(entry) << 14 | BinaryPrimitives.ReadUInt32LittleEndian(entry[4..])) << 4) |
+                            (z < 2 ? 0 : z);
+                        if (_pairs.TryGetValue(key, out var known) && known == value)
+                        {
+                            break;
+                        }
+                        _pairs[key] = value;
+                    }
+                    return true;
+                }
                 case 0x1CF:
                     // TRIGGER_INSERT_SPAWNRENEW, a 60-byte record (0x498420).
                     _spawns.Add(body[..60].ToArray());
@@ -539,6 +593,41 @@ public sealed class WorldState
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// A name's trigger id and ref (0x44D710), in the 72-byte records {char name[64], u32 id, u32 ref} of 0x1B2: the
+    /// first with that name, compared without case, takes the new spelling, the id if it had none (0 or -1; -1 asks
+    /// for none) and the ref if it isn't 0; with none, a record is added.
+    /// </summary>
+    private void RegisterName(ReadOnlySpan<byte> name, uint id, uint reference)
+    {
+        name = name[..Math.Min(name.Length, 63)];
+        foreach (var record in _nameRefs)
+        {
+            var known = CString(record.AsSpan(0, 64));
+            if (known.Length == 0 || !Ascii.EqualsIgnoreCase(known, name))
+            {
+                continue;
+            }
+            name.CopyTo(record);
+            record[name.Length] = 0;
+            var current = BinaryPrimitives.ReadUInt32LittleEndian(record.AsSpan(0x40));
+            if (id != uint.MaxValue && current is 0 or uint.MaxValue)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(0x40), id);
+            }
+            if (reference != 0)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(0x44), reference);
+            }
+            return;
+        }
+        var added = new byte[72];
+        name.CopyTo(added);
+        BinaryPrimitives.WriteUInt32LittleEndian(added.AsSpan(0x40), id);
+        BinaryPrimitives.WriteUInt32LittleEndian(added.AsSpan(0x44), reference);
+        _nameRefs.Add(added);
     }
 
     private static int Index(ReadOnlySpan<byte> body) => (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(body), 0x100000);
