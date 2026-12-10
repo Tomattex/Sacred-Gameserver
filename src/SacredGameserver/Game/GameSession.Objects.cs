@@ -26,6 +26,9 @@ public sealed partial class GameSession
     private const ushort Hired = 0x12F;
     private const ushort Dismissed = 0x12E;
 
+    /// <summary>The last player at each pingpong bat (object +0x68).</summary>
+    private readonly Dictionary<int, int> _batters = [];
+
     /// <summary>Kick reason for destroying an item a hero wears (0x4C4E0A).</summary>
     private const int EquippedDestroyReason = 14;
 
@@ -559,6 +562,38 @@ public sealed partial class GameSession
             root++;
         }
         return (int)(root < square - root * root ? root + 1 : root);
+    }
+
+    /// <summary>
+    /// 0x1A4 / 0x1A5 {u32 bat, u32 slot, u32 ball}: in the pingpong minigame a player takes the bat (0x4C95F6). Unless
+    /// that player is its owner or its last batter (object +0x68), the bat goes to it, and with 0x1A4 the ball too;
+    /// then the players around the sender's hero get the message. A missing bat drops it.
+    /// </summary>
+    private void OnBatter(Player player, GameMessage message)
+    {
+        var body = message.Body;
+        if (body.Length < 12)
+        {
+            return;
+        }
+        var bat = BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (!IsLiveObject(bat))
+        {
+            Log.Debug($"{player}: pingpong batter for #{bat}, no valid object");
+            return;
+        }
+        var slot = BinaryPrimitives.ReadInt32LittleEndian(body[4..]);
+        if (slot != 0 && slot != _batters.GetValueOrDefault(bat) && slot != _world.OwnerOf(bat) &&
+            slot is >= 1 and <= 16 && _slots[slot] is { IsReady: true } batter)
+        {
+            SetOwner(bat, batter);
+            if (message.Type == 0x1A4)
+            {
+                SetOwner(BinaryPrimitives.ReadInt32LittleEndian(body[8..]), batter);
+            }
+        }
+        _batters[bat] = slot;
+        PassOn(player, message);
     }
 
     /// <summary>0x18A {u32 ref, u32 type}[]: object types change in the server's copy only (0x4C7333).</summary>

@@ -466,6 +466,7 @@ public sealed partial class GameSession
         _regionKills = new RegionKills();
         _hunt = new HuntLists();
         _parties = new Parties();
+        _batters.Clear();
         _hardcore = false;
         _savegame = false;
         Locked = false;

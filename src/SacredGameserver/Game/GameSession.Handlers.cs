@@ -217,6 +217,9 @@ public sealed partial class GameSession
             case Hired:
                 OnHire(player, message);
                 return;
+            case 0x1A4 or 0x1A5:
+                OnBatter(player, message);
+                return;
             case Dismissed:
                 OnDismiss(player, message);
                 return;

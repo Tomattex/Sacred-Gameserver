@@ -291,6 +291,28 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task TheBatterTakesTheBatAndTheBall()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x70, 1800, 100), 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x71, 1801, 100), 1, 1));
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        byte[] batter = [.. BitConverter.GetBytes(0x70), .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(0x71)];
+        await joiner.SendAsync(GameMessage.Create(0x1A4, batter, 2, 2));
+        var told = await host.ReceiveUntilAsync(0x1A4);
+        Assert.Equal([0x70, 0x71],
+            told.Where(m => m.Type == MessageType.ObjectOwner).Select(m => BinaryPrimitives.ReadInt32LittleEndian(m.Body)));
+
+        // The same batter again: no owner changes.
+        await joiner.SendAsync(GameMessage.Create(0x1A4, batter, 2, 2));
+        Assert.DoesNotContain(await host.ReceiveUntilAsync(0x1A4), m => m.Type == MessageType.ObjectOwner);
+    }
+
+    [Fact]
     public async Task ThePlayerListShowsTheHerosType()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

@@ -506,7 +506,10 @@ The handlers the original ends with a relay keep the body and the origin field a
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
 `0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: `0x1AF` /
 `0x1B0` with a door's or chest's trigger state for the players without its sector (mode 4), the mounts' `0x169` (this
-server doesn't know who rides what), and the owner changes of `0x12F`, `0x1A4` and `0x1A5`.
+server doesn't know who rides what), and a
+pingpong bat's or ball's owner when the new one has no player. In the pingpong minigame `0x1A4` / `0x1A5 {u32 bat,
+u32 slot, u32 ball}` (`0x4C95F6`) give the bat to that player unless it owns it or batted last (object +0x68), and
+with `0x1A4` the ball too.
 
 ## LAN game list
 
