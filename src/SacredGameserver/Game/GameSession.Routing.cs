@@ -87,8 +87,7 @@ public sealed partial class GameSession
 
         // Answered by the server from state this one doesn't keep (0x040 the sector's weather), or only kept by
         // the server: timers (0x10E, 0x10F), the sender's taskbar and inventory (0x129..0x12C, 0x130, 0x13E, 0x13F,
-        // 0x144), a portal (0x131), the player's statistics (0x14F), object flags (0x176), who sees which creature
-        // (0x17F).
+        // 0x144), a portal (0x131), the player's statistics (0x14F), object flags (0x176).
         [0x040] = new(Route.Nobody),
         [0x10E] = new(Route.Nobody),
         [0x10F] = new(Route.Nobody),
@@ -103,7 +102,6 @@ public sealed partial class GameSession
         [0x144] = new(Route.Nobody),
         [0x14F] = new(Route.Nobody),
         [0x176] = new(Route.Nobody),
-        [0x17F] = new(Route.Nobody),
 
         [0x151] = new(Route.Everyone),
 

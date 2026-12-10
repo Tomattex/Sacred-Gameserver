@@ -187,6 +187,46 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task CreaturesGoToThePlayersNearThem()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100, x: 10000), 1, 1));
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100, x: 1200), 2, 2));
+        foreach (var (creature, x) in new[] { (0x20, 1000), (0x21, 9500), (0x22, 1000) })
+        {
+            await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(creature, 50, 100, x: x), 1, 1));
+        }
+        await host.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        // 0x20 is 9000 from its owner's hero and seen at 1000: the joiner takes it; 0x21 stays by the host's hero.
+        var spotted = new byte[8 + 16];
+        BinaryPrimitives.WriteInt32LittleEndian(spotted, 2);
+        BinaryPrimitives.WriteInt32LittleEndian(spotted.AsSpan(8), 0x20);
+        BinaryPrimitives.WriteInt32LittleEndian(spotted.AsSpan(12), 1000);
+        BinaryPrimitives.WriteInt32LittleEndian(spotted.AsSpan(16), 0x21);
+        BinaryPrimitives.WriteInt32LittleEndian(spotted.AsSpan(20), 1000);
+        await joiner.SendAsync(GameMessage.Create(0x17F, spotted, 2, 2));
+        var owner = (await host.ReceiveUntilAsync(MessageType.ObjectOwner)).Last();
+        Assert.Equal([0x20, 2], [BinaryPrimitives.ReadInt32LittleEndian(owner.Body), BinaryPrimitives.ReadInt32LittleEndian(owner.Body[4..])]);
+        Assert.DoesNotContain(await host.ReceiveForAsync(TimeSpan.FromMilliseconds(300)), m => m.Type == MessageType.ObjectOwner);
+        await joiner.ReceiveUntilAsync(MessageType.ObjectOwner);
+
+        // 0x22 hits the joiner's hero, which is much nearer than the host's: the joiner simulates the fight.
+        var damage = new byte[16];
+        BinaryPrimitives.WriteInt32LittleEndian(damage, 2);
+        BinaryPrimitives.WriteInt32LittleEndian(damage.AsSpan(12), 0x22);
+        await host.SendAsync(GameMessage.Create(0x17A, damage, 1, 1));
+        var taken = (await joiner.ReceiveUntilAsync(MessageType.ObjectOwner)).Last();
+        Assert.Equal(0x22, BinaryPrimitives.ReadInt32LittleEndian(taken.Body));
+        await joiner.ReceiveUntilAsync(0x17A);
+    }
+
+    [Fact]
     public async Task AskingForAnObjectMakesThePlayerItsOwner()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

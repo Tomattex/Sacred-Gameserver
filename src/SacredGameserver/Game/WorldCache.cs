@@ -203,6 +203,10 @@ public sealed class WorldCache
     public (uint Flags, int Sector) FlagsAndSector(int reference) =>
         _objects.TryGetValue(reference, out var e) && e.Header is { } h ? (h.Flags, (int)h.Sector) : (0, 0);
 
+    /// <summary>The object's position in the world, null for an object without a header.</summary>
+    public (int X, int Y)? Position(int reference) =>
+        _objects.TryGetValue(reference, out var e) && e.Header is { } h ? (h.X, h.Y) : null;
+
     /// <summary>The object's type (object +0x10, data +8), null for an object without a header.</summary>
     public uint? TypeOf(int reference) =>
         _objects.TryGetValue(reference, out var e) ? e.TypeOverride ?? e.Header?.Type : null;

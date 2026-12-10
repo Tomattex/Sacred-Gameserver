@@ -8,22 +8,22 @@ namespace SacredGameserver.Tests;
 public class SectorTests
 {
     /// <summary>A 0x16F body whose data starts with the object's own header (0xFEEDF00D ...).</summary>
-    internal static byte[] CreatePos(int reference, int type, int sector, uint flags = 0)
+    internal static byte[] CreatePos(int reference, int type, int sector, uint flags = 0, int x = 1000, int y = 2000)
     {
         var body = new byte[24 + 40];
         var data = body.AsSpan(24);
         BinaryPrimitives.WriteInt32LittleEndian(body, reference);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(4), type);
-        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(8), 1000);
-        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(12), 2000);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(8), x);
+        BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(12), y);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(20), sector);
         BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
         BinaryPrimitives.WriteInt32LittleEndian(data[4..], reference);
         BinaryPrimitives.WriteInt32LittleEndian(data[8..], type);
         BinaryPrimitives.WriteUInt32LittleEndian(data[12..], flags);
         BinaryPrimitives.WriteUInt16LittleEndian(data[16..], (ushort)sector);
-        BinaryPrimitives.WriteInt32LittleEndian(data[18..], 1000);
-        BinaryPrimitives.WriteInt32LittleEndian(data[22..], 2000);
+        BinaryPrimitives.WriteInt32LittleEndian(data[18..], x);
+        BinaryPrimitives.WriteInt32LittleEndian(data[22..], y);
         return body;
     }
 

@@ -202,6 +202,12 @@ public sealed partial class GameSession
             case TradeMessage:
                 OnTrade(player, body);
                 return;
+            case 0x17A:
+                OnFightDamage(player, message);
+                return;
+            case 0x17F:
+                OnEnemiesSpotted(player, body);
+                return;
             case 0x172:
                 OnRequestOwner(player, body);
                 return;

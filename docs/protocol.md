@@ -297,6 +297,17 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     in the world.
   - `0x140 {u32 item, i32 x, i32 y, u32 layer, u32 sector}`: the owner drops an item; `0x147`, a throw, may move
     anyone's. The item is back in the world at that place, `UpdateSector` sends it to the players that lack it.
+  - Creatures go to the players near them. Distances are the original's (`0x433660`): the rounded integer square
+    root of dx² + dy², 32000 when an object is missing or over 32000 away on either axis.
+    `0x17A {u32 victim, u32, u32, u32 attacker}` (damage): a creature fighting a hero goes to that hero's player if
+    it is 800 or more from its owner's hero and over 100 nearer the fighting one, or if its owner sent nothing for
+    10 s (`0x4C62B6`); then the message goes to the players that have the victim.
+    `0x17F {u32 creature, u32 flags, {u32 creature, u32 distance}[]}`: the creatures a creature of the sender's sees
+    (`0x4CE530`, at most 55). Unless the first is a creature, nothing happens. Each listed creature not the
+    sender's goes to it if its owner's hero is gone (the old owner isn't told), or is over 3000 from that hero and
+    seen under 1500, or over 1600 and seen under 800. Not passed on. The original also copies the flags' bit 0x8000
+    to the first creature (+0x200) and announces a change with `0x119 {u32 ref, u32 creature +0x200}`; not done
+    here.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
   u16 minute, u16 second}`, at +0x1B4 the party info (below), the rest zero. Measured on the original: it starts at
   08:00 of 14.02.1370 and runs 24 times faster than real time, and stands still while the session is paused. Sent
@@ -470,7 +481,7 @@ The handlers the original ends with a relay keep the body and the origin field a
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
 `0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: `0x1AF` /
 `0x1B0` with a door's or chest's trigger state for the players without its sector (mode 4), the mounts' `0x169` (this
-server doesn't know who rides what), and the owner changes of `0x12F`, `0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
+server doesn't know who rides what), and the owner changes of `0x12F`, `0x1A4` and `0x1A5`.
 
 ## LAN game list
 
