@@ -16,10 +16,31 @@ public sealed class GameCalendar
     private static readonly DateTime Origin = new(1370, 2, 14, 8, 0, 0);
 
     private readonly long _startTicks = Environment.TickCount64;
+    private long _pausedSince = -1;
+    private long _pausedFor;
+
+    /// <summary>The clock stands still while the session is paused (0x4DC670).</summary>
+    public void Pause(long? tickCount = null)
+    {
+        if (_pausedSince < 0)
+        {
+            _pausedSince = tickCount ?? Environment.TickCount64;
+        }
+    }
+
+    public void Resume(long? tickCount = null)
+    {
+        if (_pausedSince >= 0)
+        {
+            _pausedFor += (tickCount ?? Environment.TickCount64) - _pausedSince;
+            _pausedSince = -1;
+        }
+    }
 
     public (int Year, int Month, int Day, int Hour, int Minute, int Second) Now(long? tickCount = null)
     {
-        var elapsed = ((tickCount ?? Environment.TickCount64) - _startTicks) / 1000 * Speed;
+        var at = _pausedSince >= 0 ? _pausedSince : tickCount ?? Environment.TickCount64;
+        var elapsed = (at - _startTicks - _pausedFor) / 1000 * Speed;
         var seconds = Origin.Hour * 3600L + elapsed;
         var days = seconds / 86400;
         seconds %= 86400;

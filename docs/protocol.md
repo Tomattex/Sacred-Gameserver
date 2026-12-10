@@ -261,7 +261,42 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 
 ### Other messages
 
-- `0x009 {u32 code}`: error answer, e.g. 0x64 for a kick request from a non-host.
+- `0x009 {u32 code}`: error answer, e.g. 0x64 for a kick request from a non-host. A client's `0x009` goes to every
+  player, the sender included, with its origin, then to the sender once more with origin 0 (`0x4CBD9D` falls into
+  the `0x00A` block); `0x00A {u32 code}` comes back as `0x009 {code}`.
+- Session requests, answered by the server and not passed on; a player that may not ask gets `0x009 {0x64}`:
+  - `0x007` / `0x006 {u32 slot}`: the sender ignores / no longer ignores that player's chat (`0x4CAACD`).
+  - `0x01A` / `0x019`: the host locks / unlocks the session (flag 0x4; nobody can join); everyone, the host
+    included, gets the message with origin 0.
+  - `0x01D`: the host of a campaign or underworld session, not yet in the world, sets the savegame flag (0x8000);
+    everyone gets `0x01E {u32 flags}`.
+  - `0x01E` (flags), `0x022` (session name), `0x023` (player limit): refused in a preconfigured session.
+  - `0x01B`, a 0x342-byte player list record (`0x4D2EE0`): the sender's hero class, save slot, lobby id and hero
+    summary change and everyone gets the player list. Another version check (+0x10) kicks the player with reason
+    1, a lobby id another player has with reason 2.
+  - `0x021 {u32 data flow}`: shown in the player list; above 2 becomes 0.
+  - `0x041`: answered with `0x043`, as after joining.
+  - `0x135` / `0x134`: pause / continue (any player); the clock and the idle kick stop. The other players get it,
+    only when the state changes.
+  - `0x15A`: the host of a campaign or underworld session stores the savegame's start position.
+  - `0x15B {u8 slot}`: the host hands over (`TransferHost` `0x4CDC50`; 0 picks the first other player in the
+    world): `0x00D` to the new host, nothing to the old one.
+  - `0x152`: the sender's refs are free and it knows no object (`0x4CE2D0`).
+- Object requests:
+  - `0x172 {u32 ref}`: the sender asks to simulate an object other than a hero (`0x4C81F0`): `0x171 {ref, owner}`
+    with origin 0 to the players that know it. setObjectOwner (`0x4D6950`) leaves the old owner out when a
+    player's objects go to another (`0x168`, leaving).
+  - `0x18A {u32 ref, u32 type}[]`: object types change in the server's copy.
+  - `0x18C` / `0x18D {u32 chest, ...}`: a chest opens / closes (flag 0x4000); one already so is left alone. The
+    opener gets `0x18B` with the same body (origin 0), the players around its hero the message.
+  - `0x19C` / `0x19D {u32 ref, u32 slot}` from the object's owner: the server sends its copy to that slot,
+    `0x169` if the player has it, else `0x16F`.
+  - `0x11E {u32 creature, u32 slot, u32 item}`: a creature equips an item; dropped for a slot past 18. First
+    `UpdateSector` for the item: the players in the world that lack it get `0x16E` (carried, no position) or
+    `0x16F`. `0x15E` / `0x160 {u32 rider, u32 mount}` of a hero do the same for the mount, then go to every player
+    in the world.
+  - `0x140 {u32 item, i32 x, i32 y, u32 layer, u32 sector}`: the owner drops an item; `0x147`, a throw, may move
+    anyone's. The item is back in the world at that place, `UpdateSector` sends it to the players that lack it.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
   u16 minute, u16 second}`, the rest zero. Measured on the original: it starts at 08:00 of 14.02.1370 and runs 24
   times faster than real time. Sent on joining, with the answer to every `0x148` of a player in the world
@@ -350,11 +385,39 @@ The original has no switch for them; this server skips them with `--insecure`.
 
 ### Broadcast modes
 
-The original's broadcast (`0x4D3EA0`) selects recipients by mode: 1 everyone else, 2 players in the world,
-3 / 4 players inside / outside the object's sector, 5 a team, 6 players that know the object (object +0x3A bit
-mask), 7 players in the same sector, 8 sector and object both. Every mode but 1, 5 and 6 takes only players in
-the world. "Inside a sector" means having it loaded (`0x148`); 7 compares the sector the player's hero is in. This
-server uses mode 6 for object updates and relays the other messages to everyone in the session.
+The original's broadcast (`0x4D3EA0`, `Broadcast(except, body, length, type, origin, mode, ref)`) selects
+recipients by mode: 1 everyone else, 2 players in the world, 3 / 4 players inside / outside the object's sector, 5
+the origin's party (nobody unless it has two members or more), 6 players that know the object (object +0x3A bit
+mask), 7 players whose hero is in the object's sector, 8 sector and object both. Every mode but 1, 5 and 6 takes
+only players in the world. "Inside a sector" means having it loaded (`0x148`). The object's sector is its own
+(+0x18); a carried (ethereal) object's is its owner's hero's. Without a sector modes 3, 4, 7 and 8 become 6, and
+mode 6 with an unknown object reaches nobody.
+
+Only creatures move: `0x161` / `0x163` `{u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}` and
+`0x162`, `0x146`, `0x165`, `0x179` `{u32 ref, i32 x, i32 y, u32 layer, u32 sector, ...}` set the position of a
+creature's copy, even without the data stream that follows; any other object stays where it was created (checked
+against the original).
+
+The handlers the original ends with a relay keep the body and the origin field and skip the sender:
+
+| Recipients | Types |
+|---|---|
+| nobody | `0x029`, `0x032`, `0x040`, `0x042`, `0x045`, `0x10C`, `0x10E`, `0x10F`, `0x118`, `0x129`..`0x12C`, `0x130`, `0x131`, `0x13E`, `0x13F`, `0x144`, `0x14F`, `0x176`, `0x17F` |
+| 1 | `0x151` |
+| 3, the body's first object | `0x12D`, `0x15C` |
+| 3, the sender's hero | `0x111`, `0x112`, `0x18C`, `0x18D`, `0x199`, `0x19B`, `0x1A4`, `0x1A5` |
+| 5 | `0x128`, `0x145` |
+| 6 | `0x114`, `0x127`, `0x12E`, `0x173`, `0x175`, `0x177` (its second dword), `0x17A`, `0x1A6`, `0x1A9` |
+| 7, the sender's hero | `0x14C` (a loop over the slots, `0x4C70D7`) |
+| 8 | `0x113`, `0x119`, `0x11C`..`0x121`, `0x126`, `0x12F`, `0x13C`, `0x140`, `0x146`, `0x147`, `0x15E` / `0x160` of a creature, `0x161`..`0x165`, `0x170`, `0x174`, `0x178`, `0x179`, `0x17B`, `0x17C`, `0x183` |
+| the slot in the first dword, the sender too | `0x180`; `0x18E`..`0x195`, where 0 means mode 2 |
+| 2 | every other type the original handles |
+
+`0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
+`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: parties
+(mode 5 goes to the players in the world), the mode 4 messages (`0x1AF` / `0x1B0` with a door's or chest's trigger
+state, the hero's `0x169` once a second for the players without its sector), and the owner changes of `0x12F`,
+`0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
 
 ## LAN game list
 

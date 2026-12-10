@@ -18,6 +18,9 @@ Early. What works:
 - Objects: the last create and update of every object are kept; creates go to the players that don't have the
   object, updates to those that do; a leaving player's objects go to the host
 - Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
+- Relayed messages go to the players the original sends them to: by the sectors they have loaded, the objects they
+  have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
+  host handover, ignoring a player's chat) are answered here
 - Kills: region kill counters, and the quests' lists of creatures to hunt with their announcements
 - The original's cheat checks: the level requirement of the session's difficulty, heroes changing type; off with
   `--insecure`
@@ -31,7 +34,7 @@ Not yet:
 - The original's own object model: it rebuilds every object and serializes it with its own changes (a few
   flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
   that copy; this server passes on the data the owner sent, to every player in the world.
-- Native handling of most of the 183 message types the original processes; they are relayed for now
+- Parties: what the original sends to a player's party goes to every player in the world
 - The world state (`0x1B1`..`0x1B4`): the original keeps it in its own structures and serializes them for a
   player entering the world; this server sends that player what the host uploaded
 - Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the

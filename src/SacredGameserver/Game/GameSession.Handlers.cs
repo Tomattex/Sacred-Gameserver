@@ -140,6 +140,74 @@ public sealed partial class GameSession
                 // The original keeps a player's inventory to itself (0x4C5D3E, 0x4C5DF0) and only checks the free
                 // ref list (0x4C82C9); none of them goes to the other players.
                 return;
+            case 0x006 or 0x007 when body.Length >= 4:
+                OnIgnoreChat(player, message.Type, body);
+                return;
+            case MessageType.Error when body.Length >= 4:
+                OnClientError(player, message);
+                return;
+            case 0x00A when body.Length >= 4:
+                SendError(player, BinaryPrimitives.ReadUInt32LittleEndian(body));
+                return;
+            case 0x019 or 0x01A:
+                OnLock(player, message);
+                return;
+            case MessageType.PlayerList:
+                OnPlayerRecord(player, body);
+                return;
+            case 0x01D:
+                OnSavegameFlag(player);
+                return;
+            case 0x01E or 0x022 or 0x023:
+                // Game flags, session name, player limit: a preconfigured session takes none of them (0x4CAC9F).
+                SendError(player, NotAllowedError);
+                return;
+            case 0x021 when body.Length >= 4:
+                OnDataFlow(player, body);
+                return;
+            case MessageType.InternalStartTimeSync:
+                StartTimeSync(player);
+                return;
+            case 0x134 or 0x135:
+                OnPause(player, message);
+                return;
+            case 0x152:
+                // ReleaseClientRefs (0x4CE2D0): the player's refs are free again and it has no objects.
+                _refs.Release(player.Slot);
+                _world.Forget(player.Slot);
+                return;
+            case 0x15A:
+                // SESSION_SAVE_STARTPOS: the host of a campaign or underworld session stores where the savegame
+                // starts (0x4C4BD1); this server writes no savegame.
+                if (!player.IsHost || (_options.Flags & (ServerFlags.Campaign | ServerFlags.Underworld)) == 0)
+                {
+                    SendError(player, NotAllowedError);
+                }
+                return;
+            case 0x15B when body.Length >= 1:
+                OnHostHandover(player, body);
+                return;
+            case 0x11E:
+                OnEquip(player, message);
+                return;
+            case 0x15E or 0x160:
+                OnMount(player, message);
+                return;
+            case 0x140 or 0x147:
+                OnDrop(player, message);
+                return;
+            case 0x172:
+                OnRequestOwner(player, body);
+                return;
+            case 0x18A:
+                OnObjectTypes(body);
+                return;
+            case 0x18C or 0x18D:
+                OnChest(player, message);
+                return;
+            case 0x19C or 0x19D:
+                OnSendObjectTo(player, body);
+                return;
         }
 
         if (VanillaIgnored.Contains(message.Type))
@@ -154,10 +222,10 @@ public sealed partial class GameSession
         }
         if (VanillaHandled.Contains(message.Type))
         {
-            // Every other handler ends by passing the message on to the players in the world.
+            // Most other handlers end by passing the message on.
             player.LastActivity = Ticks;
             player.IdleWarned = false;
-            Broadcast(message.Type, body, OriginOf(player, message), p => p.State == PlayerState.InGame && p != player);
+            PassOn(player, message);
             return;
         }
         Log.Debug($"{player}: unhandled {MessageType.Name(message.Type)} dropped");
@@ -240,7 +308,7 @@ public sealed partial class GameSession
         _refs.Claim(heir.Slot, moved);
         foreach (var reference in moved)
         {
-            SetOwner(reference, heir);
+            SetOwner(reference, heir, leaving.Slot);
         }
         if (moved.Count > 0)
         {
@@ -313,7 +381,7 @@ public sealed partial class GameSession
         }
         if (heir is not null)
         {
-            SetOwner(reference, heir);
+            SetOwner(reference, heir, player.Slot);
             return;
         }
         // 0x4CE3B0; the original sends 0x166 instead for some object types.
@@ -322,14 +390,17 @@ public sealed partial class GameSession
         _world.Remove(reference);
     }
 
-    /// <summary>setObjectOwner (0x4D6950): every player in the world learns it from 0x171 {u32 ref, u32 owner}.</summary>
-    private void SetOwner(int reference, Player owner)
+    /// <summary>
+    /// setObjectOwner (0x4D6950): 0x171 {u32 ref, u32 owner} with origin 0 to the players that have the object, but
+    /// <paramref name="previous"/>.
+    /// </summary>
+    private void SetOwner(int reference, Player owner, int previous = 0)
     {
         _world.SetOwner(reference, owner.Slot);
         Span<byte> body = stackalloc byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(body, reference);
         BinaryPrimitives.WriteInt32LittleEndian(body[4..], owner.Slot);
-        Broadcast(MessageType.ObjectOwner, body, GameMessage.ServerOrigin, p => p.State == PlayerState.InGame);
+        Multicast(MessageType.ObjectOwner, body, 0, p => p.Slot != previous && _world.Knows(reference, p.Slot));
     }
 
     /// <summary>
@@ -506,6 +577,14 @@ public sealed partial class GameSession
             {
                 flags |= ServerFlags.Starting;
             }
+            if (Locked)
+            {
+                flags |= ServerFlags.Locked;
+            }
+            if (_savegame)
+            {
+                flags |= ServerFlags.HasSavegame;
+            }
             return flags;
         }
     }
@@ -605,9 +684,7 @@ public sealed partial class GameSession
     {
         if (!player.IsHost)
         {
-            Span<byte> error = stackalloc byte[4];
-            BinaryPrimitives.WriteUInt32LittleEndian(error, 0x64);
-            Send(player, MessageType.Error, error);
+            SendError(player, NotAllowedError);
             return;
         }
         var slot = BinaryPrimitives.ReadInt32LittleEndian(body);

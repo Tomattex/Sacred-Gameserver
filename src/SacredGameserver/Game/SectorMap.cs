@@ -19,6 +19,8 @@ public sealed class SectorMap
     /// <summary>Bit n-1: player n has the sector loaded.</summary>
     public ushort Players(int sector) => _players[sector];
 
+    public bool IsLoaded(int sector, int slot) => IsValid(sector) && (_players[sector] & Bit(slot)) != 0;
+
     /// <summary>
     /// The player loaded the sector. FirstVisit: nobody had it loaded ("ENTERSECTOR with scripts"); Initialize:
     /// nobody ever had ("INITSECTOR with scripts").

@@ -31,6 +31,7 @@ public sealed class WorldCache
     // belongs to its sector (spawned there).
     public const uint Ethereal = 0x2;
     public const uint Destroyed = 0x10;
+    public const uint Open = 0x4000;
     public const uint SectorBound = 0x10000000;
 
     private readonly Dictionary<int, Entry> _objects = [];
@@ -76,6 +77,70 @@ public sealed class WorldCache
     }
 
     public void Remove(int reference) => _objects.Remove(reference);
+
+    /// <summary>
+    /// The object moved (0x161..0x163, 0x146, 0x165, 0x179): the position in its latest message, and in the header
+    /// of its data, becomes the new one, as the server's copy does (0x46D760).
+    /// </summary>
+    public void Move(int reference, int x, int y, uint layer, int sector)
+    {
+        if (!_objects.TryGetValue(reference, out var e))
+        {
+            return;
+        }
+        var body = e.LatestMessage.AsSpan();
+        if (HasPosition(e.LatestType) && body.Length >= PositionHeaderSize)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(body[8..], x);
+            BinaryPrimitives.WriteInt32LittleEndian(body[12..], y);
+            BinaryPrimitives.WriteUInt32LittleEndian(body[16..], layer);
+            BinaryPrimitives.WriteInt32LittleEndian(body[20..], sector);
+        }
+        var d = DataHeader(e);
+        if (!d.IsEmpty)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(d[16..], (ushort)sector);
+            BinaryPrimitives.WriteInt32LittleEndian(d[18..], x);
+            BinaryPrimitives.WriteInt32LittleEndian(d[22..], y);
+            d[26] = (byte)layer;
+        }
+    }
+
+    /// <summary>The object's flags (object +0x14), null when its data has no header to keep them in.</summary>
+    public uint? Flags(int reference)
+    {
+        if (!_objects.TryGetValue(reference, out var e))
+        {
+            return null;
+        }
+        var d = DataHeader(e);
+        return d.IsEmpty ? null : BinaryPrimitives.ReadUInt32LittleEndian(d[12..]);
+    }
+
+    /// <summary>Sets and clears flags in the header of the object's data, as the server's copy does.</summary>
+    public void ChangeFlags(int reference, uint set, uint clear)
+    {
+        if (!_objects.TryGetValue(reference, out var e))
+        {
+            return;
+        }
+        var d = DataHeader(e);
+        if (!d.IsEmpty)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(d[12..], (BinaryPrimitives.ReadUInt32LittleEndian(d[12..]) | set) & ~clear);
+        }
+    }
+
+    /// <summary>The header at the start of the object's data (0xFEEDF00D ...), empty when it has none.</summary>
+    private static Span<byte> DataHeader(Entry e)
+    {
+        if (e.LatestMessage.Length < (HasPosition(e.LatestType) ? PositionHeaderSize : 8))
+        {
+            return [];
+        }
+        var d = e.Data;
+        return d.Length >= DataHeaderSize && BinaryPrimitives.ReadUInt32LittleEndian(d) == DataMagic ? d : [];
+    }
 
     /// <summary>Gives every object of <paramref name="from"/> (except its hero) to <paramref name="to"/>.</summary>
     public List<int> TransferOwnership(int from, int to)
@@ -208,6 +273,28 @@ public sealed class WorldCache
         return body;
     }
 
+    /// <summary>
+    /// The object as UpdateSector sends it (0x4CD040): a _POS create, or a plain one {ref, type, data} when it has no
+    /// position (x, y and layer 0, e.g. a carried item); null for an object without a header.
+    /// </summary>
+    public (ushort Type, byte[] Body)? CreateMessage(int reference)
+    {
+        if (!_objects.TryGetValue(reference, out var e) || e.Header is not { } h)
+        {
+            return null;
+        }
+        if (h.X != 0 || h.Y != 0 || h.Layer != 0)
+        {
+            return (CreatePos, PositionBody(reference)!);
+        }
+        var data = e.Data;
+        var body = new byte[8 + data.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), h.Type);
+        data.CopyTo(body.AsSpan(8));
+        return (Create, body);
+    }
+
     /// <summary>The messages that recreate every object: its create, then its latest update.</summary>
     public IEnumerable<(int Reference, int Owner, ushort Type, byte[] Body)> Snapshot()
     {
@@ -238,12 +325,12 @@ public sealed class WorldCache
 
         public uint? TypeOverride { get; set; }
 
-        private ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
+        public ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;
 
         public byte[] LatestMessage => LatestBody;
 
-        public ReadOnlySpan<byte> Data => LatestBody.AsSpan(HasPosition(LatestType) ? PositionHeaderSize : 8);
+        public Span<byte> Data => LatestBody.AsSpan(HasPosition(LatestType) ? PositionHeaderSize : 8);
 
         public ObjectHeader? Header
         {

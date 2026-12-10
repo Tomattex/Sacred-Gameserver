@@ -159,10 +159,11 @@ public sealed partial class GameSession
     private void OnConnected(ConnectionOpened e)
     {
         var slot = FreeSlot();
-        if (slot == 0)
+        if (slot == 0 || Locked)
         {
-            Log.Info($"{e.RemoteEndPoint} refused: session full");
-            _net.Disconnect(e.ConnectionId, "session full");
+            var reason = Locked ? "session locked" : "session full";
+            Log.Info($"{e.RemoteEndPoint} refused: {reason}");
+            _net.Disconnect(e.ConnectionId, reason);
             return;
         }
         var player = new Player(slot, e.ConnectionId, e.RemoteEndPoint, Ticks);
@@ -333,10 +334,10 @@ public sealed partial class GameSession
                 case PlayerState.InGame when now - p.LastReceive > SilenceTimeout.TotalMilliseconds:
                     RemovePlayer(p, "no data", notifyConnection: true);
                     break;
-                case PlayerState.InGame when !p.IsHost && now - p.LastActivity > IdleKick.TotalMilliseconds:
+                case PlayerState.InGame when !Paused && !p.IsHost && now - p.LastActivity > IdleKick.TotalMilliseconds:
                     RemovePlayer(p, "idle", notifyConnection: true);
                     break;
-                case PlayerState.InGame when !p.IsHost && now - p.LastActivity > IdleWarning.TotalMilliseconds && !p.IdleWarned:
+                case PlayerState.InGame when !Paused && !p.IsHost && now - p.LastActivity > IdleWarning.TotalMilliseconds && !p.IdleWarned:
                     p.IdleWarned = true;
                     SendSystemChat(p, "You will be kicked in one minute for being idle.");
                     break;
@@ -447,6 +448,13 @@ public sealed partial class GameSession
         _regionKills = new RegionKills();
         _hunt = new HuntLists();
         _hardcore = false;
+        _savegame = false;
+        Locked = false;
+        if (Paused)
+        {
+            Paused = false;
+            _calendar.Resume();
+        }
         Password = _options.Password;
         Log.Info("Nobody is left: the world starts over");
         Changed?.Invoke();
