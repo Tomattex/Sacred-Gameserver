@@ -1,0 +1,34 @@
+[Unit]
+Description=Sacred Gold gameserver
+Documentation=https://github.com/Tomattex/Sacred-Gameserver
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/sacred-gameserver/sacred-gameserver --config=/etc/sacred-gameserver/Gameserver.cfg --log-file= --control=/run/sacred-gameserver/control.sock
+# Character backups (characters/) and captures go to /var/lib/sacred-gameserver.
+WorkingDirectory=/var/lib/sacred-gameserver
+StateDirectory=sacred-gameserver
+RuntimeDirectory=sacred-gameserver
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+# Closed Net characters are saved to the lobby on the way out.
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

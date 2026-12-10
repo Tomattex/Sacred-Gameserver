@@ -1,6 +1,7 @@
 using System.Net;
 using System.Threading.Channels;
 using SacredGameserver.Configuration;
+using SacredGameserver.Control;
 using SacredGameserver.Game;
 using SacredGameserver.Lobby;
 using SacredGameserver.Logging;
@@ -72,9 +73,14 @@ public sealed class ServerHost
             }
         }
 
+        ControlSocket? control = _options.ControlPath is { } controlPath
+            ? new ControlSocket(controlPath, line => ExecuteAsync(session, line))
+            : null;
+
         net.Start();
         lan?.Start();
         lobby?.Start();
+        control?.Start();
         Log.Info($"Session '{_options.SessionName}' ({_options.Mode}, {_options.Level}, {_options.MaxPlayers} players) " +
                  $"at {publicAddress}:{_options.TcpPort}");
 
@@ -85,6 +91,13 @@ public sealed class ServerHost
         }
         finally
         {
+            // The game task has ended: the session is ours. Its last messages and the characters it saves leave
+            // before the network and the lobby connection close.
+            session.Shutdown();
+            if (control is not null)
+            {
+                await control.DisposeAsync().ConfigureAwait(false);
+            }
             if (lobby is not null)
             {
                 await lobby.DisposeAsync().ConfigureAwait(false);
@@ -131,6 +144,14 @@ public sealed class ServerHost
 
     private void Post(Action action) => _events.Writer.TryWrite(new Command(action));
 
+    /// <summary>Runs an operator command on the game task and returns its output.</summary>
+    private Task<string> ExecuteAsync(GameSession session, string line)
+    {
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() => done.TrySetResult(ServerCommands.Execute(session, line)));
+        return done.Task;
+    }
+
     private void ConsoleLoop(GameSession session, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -140,40 +161,11 @@ public sealed class ServerHost
             {
                 return;
             }
-            var parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
+            if (line.Trim().Length == 0)
             {
                 continue;
             }
-            switch (parts[0].ToLowerInvariant())
-            {
-                case "status":
-                case "players":
-                    Post(() =>
-                    {
-                        Log.Info($"{session.PlayerCount} player(s), running: {session.Running}");
-                        foreach (var p in session.Players)
-                        {
-                            Log.Info($"  #{p.Slot} {p.Name} [{p.State}{(p.IsHost ? ", host" : "")}] {p.EndPoint} rtt {p.RoundTrip} ms");
-                        }
-                    });
-                    break;
-                case "kick" when parts.Length == 2 && int.TryParse(parts[1], out var slot):
-                    Post(() => session.Kick(slot, "kicked by the server"));
-                    break;
-                case "say" when parts.Length == 2:
-                    var text = parts[1];
-                    Post(() => session.BroadcastSystemChat(text));
-                    break;
-                case "quit":
-                case "exit":
-                    Program.RequestShutdown();
-                    return;
-                default:
-                    Log.Info("Commands: status, kick <slot>, say <text>, quit");
-                    break;
-            }
+            _ = ExecuteAsync(session, line).ContinueWith(t => Log.Info(t.Result), TaskContinuationOptions.OnlyOnRanToCompletion);
         }
     }
-
 }

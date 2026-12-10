@@ -98,6 +98,9 @@ public sealed class ServerOptions
     /// <summary>Record every game message, in full, as JSON lines to this file.</summary>
     public string? CapturePath { get; set; }
 
+    /// <summary>Unix socket for operator commands (sacred-gameserver ctl). Null: none.</summary>
+    public string? ControlPath { get; set; }
+
     public ServerFlags Flags
     {
         get

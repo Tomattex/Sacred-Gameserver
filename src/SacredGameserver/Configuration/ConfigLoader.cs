@@ -207,6 +207,9 @@ public static class ConfigLoader
             case "capture":
                 o.CapturePath = value.Length == 0 ? null : value;
                 break;
+            case "control":
+                o.ControlPath = value.Length == 0 ? null : value;
+                break;
             default:
                 throw new ConfigException($"unknown option '{key}'");
         }

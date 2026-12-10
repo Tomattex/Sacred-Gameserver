@@ -51,8 +51,29 @@ Requires the .NET 9 SDK.
 ```sh
 dotnet build -c Release
 dotnet test
-dotnet publish src/SacredGameserver -c Release -r linux-x64 --self-contained -o publish/linux-x64
+deploy/package.sh linux-arm64    # or linux-x64: publish/sacred-gameserver-<rid>.tar.gz
 ```
+
+`dotnet publish -r <rid>` makes one self-contained executable: the machine that runs it needs no .NET.
+
+## Running as a service (Debian, Ubuntu, any systemd Linux)
+
+```sh
+scp publish/sacred-gameserver-linux-arm64.tar.gz server:
+ssh server
+tar xzf sacred-gameserver-linux-arm64.tar.gz
+sudo sh sacred-gameserver/install.sh      # also updates an installed server
+sudoedit /etc/sacred-gameserver/Gameserver.cfg
+sudo systemctl start sacred-gameserver
+journalctl -u sacred-gameserver -f
+sudo sacred-gameserver ctl status         # kick <slot>, say <text>, save, quit
+```
+
+The executable goes to `/opt/sacred-gameserver`, the configuration to `/etc/sacred-gameserver/Gameserver.cfg`
+(see [deploy/Gameserver.cfg](deploy/Gameserver.cfg)), state (character backups, captures) to
+`/var/lib/sacred-gameserver`; it logs to the journal and runs as an unprivileged dynamic user. Open TCP 2006 in
+the firewall and in the provider's network rules. Stopping the service tells the players, saves the Closed Net
+characters to the lobby and logs out of it.
 
 ## Running
 
@@ -72,7 +93,9 @@ the first player to join sets it, so the server doesn't need the game installed.
 Heroes must match the level bracket of the session's difficulty (`Bin\Balance.bin` from `--game-dir`, or the
 game's own 20/60/100/140/180), and the original's cheat checks apply; `--insecure` turns both off.
 
-The console accepts `status`, `kick <slot>`, `say <text>` and `quit`. SIGTERM and Ctrl+C shut down cleanly.
+The console accepts `status`, `kick <slot>`, `say <text>`, `save` (Closed Net characters) and `quit`; with
+`--control=<path>` a running server takes the same commands from `sacred-gameserver ctl --control=<path> <command>`.
+SIGTERM and Ctrl+C shut down cleanly.
 
 To register at a lobby: `--internet --lobby-host=<host> --lobby-port=7066` (or `NETWORK_INTERNET : 1` and
 `NETWORK_LOBBY` in `Gameserver.cfg`). The session is listed in the lobby's Open Net channel.
@@ -103,3 +126,4 @@ Recordings of real sessions are how the remaining message types get implemented.
 | `src/SacredGameserver` | The server: networking, session, configuration |
 | `tests/SacredGameserver.Tests` | Unit tests and loopback tests with a scripted client |
 | `docs/protocol.md` | The protocol as far as it is reverse engineered, with addresses in the original |
+| `deploy/` | systemd unit, installer, example configuration, packaging script |

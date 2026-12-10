@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using SacredGameserver.Configuration;
+using SacredGameserver.Control;
 using SacredGameserver.Protocol;
 using SacredGameserver.Protocol.Game;
 using SacredGameserver.Protocol.TinCat;
@@ -100,6 +101,38 @@ public class SessionTests
         var heard = (await joiner.ReceiveUntilAsync(MessageType.ChatPublic)).Last();
         Assert.Equal(1, heard.Origin);
         Assert.Equal("hola", Utf16(heard.Body[4..]));
+    }
+
+    [Fact]
+    public async Task ControlSocketRunsCommands()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sacredgs-{Guid.NewGuid():N}.sock");
+        await using var server = await TestServer.StartAsync(new ServerOptions { ControlPath = path });
+        await using var client = await FakeClient.ConnectAsync(server.Port);
+        await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Seraphim")));
+        await client.ReceiveUntilAsync(MessageType.TimeSync);
+
+        var status = await ControlSocket.SendAsync(path, "status", CancellationToken.None);
+        Assert.StartsWith("1 player(s)", status);
+        Assert.Contains("#1 Seraphim", status);
+        Assert.Equal("Nobody in slot 5", await ControlSocket.SendAsync(path, "kick 5", CancellationToken.None));
+        Assert.Equal("Sent", await ControlSocket.SendAsync(path, "say hola", CancellationToken.None));
+        var said = (await client.ReceiveUntilAsync(MessageType.ChatPublic)).Last();
+        Assert.Equal(0, said.Origin);
+        Assert.Equal("hola", Utf16(said.Body[4..]));
+    }
+
+    [Fact]
+    public async Task PlayersAreToldWhenTheServerStops()
+    {
+        var server = await TestServer.StartAsync(new ServerOptions());
+        await using var client = await FakeClient.ConnectAsync(server.Port);
+        await client.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Seraphim")));
+        await client.ReceiveUntilAsync(MessageType.TimeSync);
+
+        await server.DisposeAsync();
+        var notice = (await client.ReceiveUntilAsync(MessageType.ChatPublic)).Last();
+        Assert.Equal("The server is shutting down.", Utf16(notice.Body[4..]));
     }
 
     private static string Utf16(ReadOnlySpan<byte> data)

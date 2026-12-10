@@ -461,14 +461,31 @@ public sealed partial class GameSession
         }
     }
 
-    /// <summary>Kicks with a message to the player first (0x4D6AC0).</summary>
-    public void Kick(int slot, string reason)
+    /// <summary>Kicks with a message to the player first (0x4D6AC0). False if the slot is empty.</summary>
+    public bool Kick(int slot, string reason)
     {
         if (slot is < 1 or > 16 || _slots[slot] is not { } player)
         {
-            return;
+            return false;
         }
         SendSystemChat(player, $"You have been kicked: {reason}");
         RemovePlayer(player, $"kicked ({reason})", notifyConnection: true);
+        return true;
+    }
+
+    /// <summary>
+    /// The server stops: every player is told and disconnected, and Closed Net characters are saved on the way out.
+    /// Called after <see cref="RunAsync"/> returned.
+    /// </summary>
+    public void Shutdown()
+    {
+        foreach (var p in Players.ToList())
+        {
+            if (p.IsReady)
+            {
+                SendSystemChat(p, "The server is shutting down.");
+            }
+            RemovePlayer(p, "server shutdown", notifyConnection: true);
+        }
     }
 }

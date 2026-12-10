@@ -120,6 +120,17 @@ public sealed partial class GameSession
         }
     }
 
+    /// <summary>Stores the character of every Closed Net player in the world; returns how many.</summary>
+    public int SaveCharacters()
+    {
+        var players = Players.Where(p => p.State == PlayerState.InGame && p.Character is not null).ToList();
+        foreach (var p in players)
+        {
+            SaveCharacter(p);
+        }
+        return players.Count;
+    }
+
     /// <summary>Keeps a copy of a character's savegame (--character-backups).</summary>
     private void Backup(Player player, byte[] file, string what)
     {
@@ -148,10 +159,7 @@ public sealed partial class GameSession
         if (now >= _nextCharacterSave)
         {
             _nextCharacterSave = now + (long)CharacterSaveInterval.TotalMilliseconds;
-            foreach (var p in Players.Where(p => p.State == PlayerState.InGame))
-            {
-                SaveCharacter(p);
-            }
+            SaveCharacters();
         }
     }
 }

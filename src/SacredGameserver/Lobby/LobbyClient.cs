@@ -330,6 +330,11 @@ public sealed class LobbyClient : IAsyncDisposable
     {
         if (_loggedIn)
         {
+            // Characters saved on the way out are still queued.
+            for (var waited = 0; _outbox.Reader.Count > 0 && _loggedIn && waited < 5000; waited += 50)
+            {
+                await Task.Delay(50).ConfigureAwait(false);
+            }
             Enqueue(LobbyMessageType.ServerLogout, _session.CurrentInfo(_externalAddress).ToArray());
             await Task.Delay(200).ConfigureAwait(false);
         }

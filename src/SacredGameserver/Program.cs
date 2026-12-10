@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using SacredGameserver;
 using SacredGameserver.Configuration;
+using SacredGameserver.Control;
 using SacredGameserver.Logging;
 using SacredGameserver.Tools;
 
@@ -19,6 +20,10 @@ internal static partial class Program
         {
             PrintHelp();
             return 0;
+        }
+        if (args.Length > 0 && args[0] == "ctl")
+        {
+            return await ControlAsync(args[1..]);
         }
         if (args.Length > 0 && args[0] == "proxy")
         {
@@ -73,6 +78,38 @@ internal static partial class Program
         return exitCode;
     }
 
+    /// <summary>sacred-gameserver ctl [--control=path] command: one command to a running server.</summary>
+    private static async Task<int> ControlAsync(string[] args)
+    {
+        var path = DefaultControlPath;
+        var words = new List<string>();
+        foreach (var arg in args)
+        {
+            if (arg.StartsWith("--control=", StringComparison.Ordinal))
+            {
+                path = arg["--control=".Length..];
+            }
+            else
+            {
+                words.Add(arg);
+            }
+        }
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            Console.WriteLine(await ControlSocket.SendAsync(path, string.Join(' ', words), timeout.Token));
+            return 0;
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException)
+        {
+            Console.Error.WriteLine($"No server answers at {path}: {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>Where the systemd unit puts the control socket.</summary>
+    private const string DefaultControlPath = "/run/sacred-gameserver/control.sock";
+
     private static void PrintHelp()
     {
         Console.WriteLine("""
@@ -103,8 +140,12 @@ internal static partial class Program
               --log-level=<trace|debug|info|warning|error>
               --trace-messages           log every game message
               --capture=<file.jsonl>     record every game message in full
+              --control=<path>           unix socket for operator commands
 
-            Console commands: status, kick <slot>, say <text>, quit
+            Console commands: status, kick <slot>, say <text>, save (Closed Net characters), quit
+
+            sacred-gameserver ctl [--control=<path>] <command>
+              sends a console command to a running server (default socket /run/sacred-gameserver/control.sock)
 
             sacred-gameserver proxy --upstream=<ip:port> [--listen=2006] [--capture=<file.jsonl>] [--lan-port=2005]
               records the traffic between players and another gameserver (the original) as JSON lines

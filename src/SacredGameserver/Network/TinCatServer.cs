@@ -34,6 +34,7 @@ public sealed class TinCatServer : IAsyncDisposable
     private readonly int _maxConnections;
     private readonly ChannelWriter<NetEvent> _events;
     private readonly ConcurrentDictionary<uint, TinCatConnection> _connections = new();
+    private readonly ConcurrentDictionary<uint, Task> _draining = new();
     private readonly CancellationTokenSource _cts = new();
     private Socket? _listener;
     private Task? _acceptTask;
@@ -85,7 +86,7 @@ public sealed class TinCatServer : IAsyncDisposable
             {
                 socket = await _listener!.AcceptAsync(token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
                 return;
             }
@@ -146,6 +147,13 @@ public sealed class TinCatServer : IAsyncDisposable
     internal void OnData(TinCatConnection c, ushort module, ushort type, ReadOnlyMemory<byte> data) =>
         _events.TryWrite(new DataReceived(c.Id, module, type, data));
 
+    /// <summary>A closed connection sends what it has queued; shutdown waits for that.</summary>
+    internal void OnDraining(TinCatConnection c, Task drained)
+    {
+        _draining[c.Id] = drained;
+        _ = drained.ContinueWith(_ => _draining.TryRemove(c.Id, out Task? _), TaskScheduler.Default);
+    }
+
     internal void OnClosed(TinCatConnection c, string reason)
     {
         if (_connections.TryRemove(c.Id, out _) && c.LoggedOn)
@@ -157,12 +165,20 @@ public sealed class TinCatServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _cts.CancelAsync().ConfigureAwait(false);
         _listener?.Dispose();
         foreach (var c in _connections.Values)
         {
             c.Close("server shutdown");
         }
+        // The last messages (kicks, the shutdown notice) go out before the connections are cut.
+        try
+        {
+            await Task.WhenAll(_draining.Values).WaitAsync(TinCatConnection.DrainTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        await _cts.CancelAsync().ConfigureAwait(false);
         if (_acceptTask is not null)
         {
             await _acceptTask.ConfigureAwait(false);
@@ -183,7 +199,7 @@ internal sealed class TinCatConnection
     private readonly TinCatStream _stream;
     private readonly Channel<(TinCatMessageType Type, ReadOnlyMemory<byte> Body)> _outbox =
         Channel.CreateUnbounded<(TinCatMessageType, ReadOnlyMemory<byte>)>(new UnboundedChannelOptions { SingleReader = true });
-    private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(2);
 
     private readonly CancellationTokenSource _cts = new();
     private Task? _writer;
@@ -313,7 +329,7 @@ internal sealed class TinCatConnection
         }
         _outbox.Writer.TryComplete();
         _server.OnClosed(this, reason);
-        _ = ShutdownAfterDrainAsync();
+        _server.OnDraining(this, ShutdownAfterDrainAsync());
     }
 
     private async Task ShutdownAfterDrainAsync()
