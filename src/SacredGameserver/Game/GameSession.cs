@@ -34,6 +34,11 @@ public sealed partial class GameSession
 
     private long _nextCalendar = (long)CalendarInterval.TotalMilliseconds;
 
+    /// <summary>Moved heroes go to the players far from them once a second (0x4DC478).</summary>
+    private static readonly TimeSpan HeroUpdateInterval = TimeSpan.FromSeconds(1);
+
+    private long _nextHeroUpdate;
+
     private readonly ServerOptions _options;
     private readonly TinCatServer _net;
     private readonly DataChecksums _checksums;
@@ -348,6 +353,11 @@ public sealed partial class GameSession
         }
         CheckCharacters(now);
         CheckTradeRequests(now);
+        if (now >= _nextHeroUpdate)
+        {
+            _nextHeroUpdate = now + (long)HeroUpdateInterval.TotalMilliseconds;
+            SendMovedHeroes();
+        }
         if (now >= _nextCalendar)
         {
             _nextCalendar = now + (long)CalendarInterval.TotalMilliseconds;

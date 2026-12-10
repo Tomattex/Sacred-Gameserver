@@ -448,7 +448,9 @@ mode 6 with an unknown object reaches nobody.
 Only creatures move: `0x161` / `0x163` `{u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}` and
 `0x162`, `0x146`, `0x165`, `0x179` `{u32 ref, i32 x, i32 y, u32 layer, u32 sector, ...}` set the position of a
 creature's copy, even without the data stream that follows; any other object stays where it was created (checked
-against the original).
+against the original). A hero's `0x161`..`0x163` mark its player as moved (player +0x79); once a second
+(`0x4DC478`, internal `0x104` at `0x4CBEB1`) each marked hero goes as `0x169` with origin 0 to the players in the
+world without its sector loaded (mode 4), and a riding hero's mount too.
 
 The handlers the original ends with a relay keep the body and the origin field and skip the sender:
 
@@ -466,9 +468,9 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 2 | every other type the original handles |
 
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
-`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: the mode 4
-messages (`0x1AF` / `0x1B0` with a door's or chest's trigger state, the hero's `0x169` once a second for the players
-without its sector), and the owner changes of `0x12F`, `0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
+`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: `0x1AF` /
+`0x1B0` with a door's or chest's trigger state for the players without its sector (mode 4), the mounts' `0x169` (this
+server doesn't know who rides what), and the owner changes of `0x12F`, `0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
 
 ## LAN game list
 

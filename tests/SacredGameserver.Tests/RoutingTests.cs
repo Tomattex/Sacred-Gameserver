@@ -62,6 +62,28 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task PlayersFarFromAMovingHeroGetItOnceASecond()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var near = await EnterAsync(server, 2, 100);
+        await using var far = await EnterAsync(server, 3, 300);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
+        await far.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        await host.SendAsync(GameMessage.Create(0x163, MoveUpdate(1, 100), 1, 1));
+        await host.SendAsync(GameMessage.Create(0x163, MoveUpdate(1, 100), 1, 1));
+        var hero = (await far.ReceiveUntilAsync(WorldCache.UpdatePos)).Last();
+        Assert.Equal(0, hero.Origin);
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(hero.Body));
+        Assert.Equal(5000, BinaryPrimitives.ReadInt32LittleEndian(hero.Body[8..]));
+        var nearby = await near.ReceiveForAsync(TimeSpan.FromMilliseconds(1300));
+        Assert.Equal(2, nearby.Count(m => m.Type == 0x163));
+        Assert.DoesNotContain(nearby, m => m.Type == WorldCache.UpdatePos);
+        Assert.DoesNotContain(await far.ReceiveForAsync(TimeSpan.FromMilliseconds(1300)), m => m.Type is 0x163 or WorldCache.UpdatePos);
+    }
+
+    [Fact]
     public async Task OnlyCreaturesMove()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

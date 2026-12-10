@@ -24,6 +24,9 @@ public sealed partial class GameSession
         /// <summary>Mode 3: the players in the world with the object's sector loaded.</summary>
         SectorLoaded,
 
+        /// <summary>Mode 4: the players in the world without the object's sector loaded.</summary>
+        SectorNotLoaded,
+
         /// <summary>Mode 5: the sender's party, if it has two members or more; in the world or not.</summary>
         Party,
 
@@ -237,7 +240,7 @@ public sealed partial class GameSession
     private IEnumerable<Player> Recipients(Route route, int reference, Player sender, bool toSender = false)
     {
         var sector = 0;
-        if (route is Route.SectorLoaded or Route.HeroInSector or Route.SectorAndKnown)
+        if (route is Route.SectorLoaded or Route.SectorNotLoaded or Route.HeroInSector or Route.SectorAndKnown)
         {
             sector = SectorOf(reference);
             if (sector == 0)
@@ -258,6 +261,7 @@ public sealed partial class GameSession
                 Route.InWorld => inWorld,
                 Route.Party => _parties.SameParty(sender.Slot, p.Slot),
                 Route.SectorLoaded => inWorld && _sectors.IsLoaded(sector, p.Slot),
+                Route.SectorNotLoaded => inWorld && !_sectors.IsLoaded(sector, p.Slot),
                 Route.KnowsObject => _world.Knows(reference, p.Slot),
                 Route.HeroInSector => inWorld && HeroSector(p.Slot) == sector,
                 Route.SectorAndKnown => inWorld && _sectors.IsLoaded(sector, p.Slot) && _world.Knows(reference, p.Slot),
@@ -303,6 +307,24 @@ public sealed partial class GameSession
     }
 
     /// <summary>
+    /// Once a second (0x4DC478, internal 0x104 at 0x4CBEB1), each hero that moved goes as 0x169 {u32 ref, u32 type,
+    /// i32 x, i32 y, u32 layer, u32 sector, data} with origin 0 to the players in the world that don't have its
+    /// sector loaded (mode 4), who get no 0x161..0x163 of it. The original sends a hero's mount the same way; this
+    /// server doesn't know who rides what.
+    /// </summary>
+    private void SendMovedHeroes()
+    {
+        foreach (var p in Players.Where(p => p.State == PlayerState.InGame && p.HeroMoved).ToList())
+        {
+            p.HeroMoved = false;
+            if (_world.PositionBody(p.Slot) is { } body)
+            {
+                SendTo(Route.SectorNotLoaded, p.Slot, p, toSender: false, WorldCache.UpdatePos, body, 0);
+            }
+        }
+    }
+
+    /// <summary>
     /// Movements carry the object's new position {i32 x, i32 y, u32 layer, u32 sector}: 0x161 and 0x163 after a
     /// dword of flags, 0x162, 0x146, 0x165 and 0x179 right after the ref (0x4969D0, 0x4964A5). Only a creature's copy
     /// moves; any other object stays where it was created (checked against the original).
@@ -323,6 +345,11 @@ public sealed partial class GameSession
         if (!ObjectTypes.IsCreature(_world.TypeOf(reference) ?? 0))
         {
             return;
+        }
+        if (type is 0x161 or 0x162 or 0x163 && reference is >= 1 and <= 16 && _slots[reference] is { } hero)
+        {
+            // The hero's player moved (player +0x79); the players far from it hear of it within a second.
+            hero.HeroMoved = true;
         }
         _world.Move(
             reference,
