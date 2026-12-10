@@ -22,6 +22,13 @@ public sealed partial class GameSession
     /// <summary>What <see cref="Distance"/> gives for objects that are missing or far apart.</summary>
     private const int FarAway = 32000;
 
+    // Doors: 0x111 used while its trigger is set, 0x112 while it isn't. Triggers: 0x1AF TRIGGER_RESETSTATE, 0x1B0
+    // TRIGGER_SETSTATE {u32 id, u32 value}.
+    private const ushort DoorOpen = 0x111;
+    private const ushort DoorClose = 0x112;
+    private const ushort TriggerResetState = 0x1AF;
+    private const ushort TriggerSetState = 0x1B0;
+
     // 0x12F {u32 master, u32 creature, u32 active} a hero hires a creature, 0x12E {u32 master, u32 creature} lets it go.
     private const ushort Hired = 0x12F;
     private const ushort Dismissed = 0x12E;
@@ -625,11 +632,52 @@ public sealed partial class GameSession
             return;
         }
         _world.ChangeFlags(reference, open ? WorldCache.Open : 0, open ? 0 : WorldCache.Open);
+        var index = _world.TriggerIndexOf(reference);
+        _worldState.UseTrigger(index);
         if (open)
         {
             Send(player, 0x18B, body);
         }
         PassOn(player, message);
+        SendTriggerState(player, message, index, open ? TriggerSetState : TriggerResetState);
+    }
+
+    /// <summary>
+    /// 0x111 / 0x112 {u32 door}: a door is used (0x4C7881, 0x4C7758). With its trigger set (0x111) or not (0x112),
+    /// the door switches it (event 0x21); the players around the sender's hero get the message, the others in the
+    /// world the trigger's state in 0x1AF / 0x1B0. A missing door drops it.
+    /// </summary>
+    private void OnDoor(Player player, GameMessage message)
+    {
+        var door = message.Body.Length >= 4 ? BinaryPrimitives.ReadInt32LittleEndian(message.Body) : 0;
+        if (!IsLiveObject(door))
+        {
+            Log.Debug($"{player}: {MessageType.Name(message.Type)} for #{door}, no valid object");
+            return;
+        }
+        var index = _world.TriggerIndexOf(door);
+        if (_worldState.Trigger(index) is { } trigger && ((trigger.State & 1) != 0) == (message.Type == DoorOpen))
+        {
+            _worldState.UseTrigger(index);
+        }
+        PassOn(player, message);
+        SendTriggerState(player, message, index, message.Type == DoorOpen ? TriggerResetState : TriggerSetState);
+    }
+
+    /// <summary>
+    /// The state of the trigger an object used, {u32 id, u32 state}, to the players in the world without the
+    /// sender's hero's sector loaded (mode 4), keeping the message's origin.
+    /// </summary>
+    private void SendTriggerState(Player player, GameMessage message, int index, ushort type)
+    {
+        if (_worldState.Trigger(index) is not { } trigger)
+        {
+            return;
+        }
+        Span<byte> body = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, trigger.Id);
+        BinaryPrimitives.WriteUInt32LittleEndian(body[4..], trigger.State);
+        SendTo(Route.SectorNotLoaded, player.Slot, player, toSender: false, type, body, OriginOf(player, message));
     }
 
     /// <summary>

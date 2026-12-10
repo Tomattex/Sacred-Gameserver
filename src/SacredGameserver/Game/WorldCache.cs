@@ -75,6 +75,7 @@ public sealed class WorldCache
                 Holder = previous?.Holder ?? 0,
                 Equipment = previous?.Equipment,
                 Master = previous?.Master ?? 0,
+                TriggerIndex = previous?.TriggerIndex ?? 0,
                 Mercenaries = previous?.Mercenaries,
             };
         }
@@ -229,6 +230,17 @@ public sealed class WorldCache
             (item == 0 || slots[slot] == item))
         {
             slots[slot] = 0;
+        }
+    }
+
+    /// <summary>The trigger table entry the object uses (object +0x34, set by 0x174), 0 for none.</summary>
+    public int TriggerIndexOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.TriggerIndex : 0;
+
+    public void SetTriggerIndex(int reference, int index)
+    {
+        if (_objects.TryGetValue(reference, out var e))
+        {
+            e.TriggerIndex = index;
         }
     }
 
@@ -428,6 +440,8 @@ public sealed class WorldCache
         public int[]? Equipment { get; set; }
 
         public int Master { get; set; }
+
+        public int TriggerIndex { get; set; }
 
         public List<(int Creature, bool Active)>? Mercenaries { get; set; }
 

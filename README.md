@@ -24,6 +24,7 @@ Early. What works:
   host handover, ignoring a player's chat) are answered here
 - Parties: joining, invitations, leaving, the leader; party messages reach the members
 - Trades between players, run by the server as the original does: requests, offers, acceptance, the result
+- Triggers: their state machine, and doors and chests switching theirs for the players far from them
 - The world state a player entering the world gets, rebuilt from the uploads and the trigger messages since
 - Kills and pickups: region kill counters, and the quests' lists of creatures to hunt and items to collect with
   their announcements; picking up an item makes it the picker's, a carried one is refused
@@ -39,8 +40,8 @@ Not yet:
 - The original's own object model: it rebuilds every object and serializes it with its own changes (a few
   flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
   that copy; this server passes on the data the owner sent, to every player in the world.
-- Part of the world state: the trigger table's changes, a few quest manager messages, and the object names the
-  original registers on creating objects
+- Part of the world state: a few quest manager messages, and the object names the original registers on
+  creating objects
 - Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
   client's own savegames, not yet in a game
 - The item checks: whether a trade's items fit the partner's inventory, and CheckItem (the original recomputes

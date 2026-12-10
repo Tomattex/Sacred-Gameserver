@@ -79,6 +79,45 @@ public class WorldStateTests
     }
 
     [Fact]
+    public void TriggersFollowTheOriginalsStateMachine()
+    {
+        var state = Uploaded();
+        // A plain trigger takes and loses bits; one that fires locks until it is unlocked.
+        state.Apply(0x1AE, Body(3, 0, 2, "plain"));
+        state.Apply(0x1B0, Body(3, 5));
+        Assert.Equal((3u, (ushort)7), state.Trigger(3));
+        state.Apply(0x1AF, Body(3, 4));
+        Assert.Equal((ushort)3, state.Trigger(3)!.Value.State);
+
+        state.Apply(0x1AE, Body(5, 0x44, 0, "fires"));
+        state.Apply(0x1B0, Body(5, 1));
+        Assert.Equal((ushort)0x4001, state.Trigger(5)!.Value.State);
+        state.Apply(0x1B0, Body(5, 2));
+        state.Apply(0x1AF, Body(5, 1));
+        Assert.Equal((ushort)0x4001, state.Trigger(5)!.Value.State);
+        state.Apply(0x1AF, Body(5, 0x4000));
+        state.Apply(0x1AF, Body(5, 1));
+        Assert.Equal((ushort)0x4000, state.Trigger(5)!.Value.State);
+
+        // Grown with empty entries, which no message can address; id 0 appends.
+        Assert.Equal((0u, (ushort)0), state.Trigger(4));
+        state.Apply(0x1B0, Body(4, 1));
+        Assert.Equal((0u, (ushort)0), state.Trigger(4));
+        state.Apply(0x1AE, Body(0, 0, 0, "next"));
+        Assert.Equal((6u, (ushort)0), state.Trigger(6));
+
+        // Using an object switches its trigger; a held one is released first.
+        state.Apply(0x1B0, Body(6, 0x8001));
+        Assert.Equal((ushort)0x8000, state.Trigger(6)!.Value.State);
+        state.UseTrigger(6);
+        Assert.Equal((ushort)1, state.Trigger(6)!.Value.State);
+        state.UseTrigger(6);
+        Assert.Equal((ushort)0, state.Trigger(6)!.Value.State);
+        state.UseTrigger(0);
+        Assert.Null(state.Trigger(7));
+    }
+
+    [Fact]
     public void ACutShortUploadChangesNothing()
     {
         var state = new WorldState();

@@ -136,7 +136,7 @@ public sealed partial class GameSession
             case HuntLists.SetCreatures or HuntLists.SetItems or HuntLists.SetOther:
                 _hunt.Set(message.Type, body);
                 break;
-            case 0x15D or >= 0x185 and <= 0x188 or 0x1AE or 0x1B7 or >= 0x1BA and <= 0x1BD or 0x1BF or 0x1C0 or 0x1C2 or
+            case 0x15D or >= 0x185 and <= 0x188 or >= 0x1AE and <= 0x1B0 or 0x1B7 or >= 0x1BA and <= 0x1BD or 0x1BF or 0x1C0 or 0x1C2 or
                 >= 0x1C6 and <= 0x1C9 or 0x1CB or 0x1CE or 0x1CF or 0x1D0:
                 // The world state changes, then the message goes to the players in the world.
                 _worldState.Apply(message.Type, body);
@@ -243,6 +243,13 @@ public sealed partial class GameSession
             case 0x18C or 0x18D:
                 OnChest(player, message);
                 return;
+            case DoorOpen or DoorClose:
+                OnDoor(player, message);
+                return;
+            case 0x174 when body.Length >= 8:
+                // OBJECT_SET_TRIGGER {u32 ref, u32 index} (0x4C5336): the object's trigger table entry.
+                _world.SetTriggerIndex(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[4..]));
+                break;
             case 0x19C or 0x19D:
                 OnSendObjectTo(player, body);
                 return;

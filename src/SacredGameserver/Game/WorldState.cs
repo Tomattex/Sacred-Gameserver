@@ -423,10 +423,46 @@ public sealed class WorldState
                     return true;
                 case 0x1AE:
                 {
-                    // {u32 id, u32, u32 state, char name[]} (0x4C79AE): a trigger (id 0: the next one) gets its name.
-                    // The trigger table's own entry, which its state machine sets up, is left alone.
+                    // {u32 id, u32 flags, u32 state, char name[]} (0x4C79AE): the trigger is put into the table at its
+                    // id, grown with empty entries if needed (id 0: at the end, with that id), and named. Its state
+                    // machine then runs on a copy only, so the entry keeps what the message says.
                     var id = BinaryPrimitives.ReadUInt32LittleEndian(body);
-                    RegisterName(CString(body[12..]), id != 0 ? id : (uint)_triggers.Count, 0);
+                    var flags = BinaryPrimitives.ReadUInt16LittleEndian(body[4..]);
+                    var state = BinaryPrimitives.ReadUInt16LittleEndian(body[8..]);
+                    var name = CString(body[12..]);
+                    if (id == 0)
+                    {
+                        id = (uint)_triggers.Count;
+                        _triggers.Add(NewTrigger(id, flags, state));
+                    }
+                    else
+                    {
+                        while (_triggers.Count <= id)
+                        {
+                            _triggers.Add(NewTrigger(0, 0, 0));
+                        }
+                        _triggers[(int)id] = NewTrigger(id, flags, state);
+                    }
+                    RegisterName(name, id, 0);
+                    return true;
+                }
+                case 0x1AF or 0x1B0:
+                {
+                    // TRIGGER_RESETSTATE / TRIGGER_SETSTATE {u32 id, u32 value} (0x4C7BB0, 0x4C7B08), for an entry that
+                    // has that id.
+                    var id = BinaryPrimitives.ReadUInt32LittleEndian(body);
+                    var value = BinaryPrimitives.ReadUInt16LittleEndian(body[4..]);
+                    if (id < _triggers.Count && TriggerId(_triggers[(int)id]) == id)
+                    {
+                        if (type == 0x1B0)
+                        {
+                            SetState(_triggers[(int)id], value);
+                        }
+                        else
+                        {
+                            ResetState(_triggers[(int)id], value);
+                        }
+                    }
                     return true;
                 }
                 case 0x1B7:
@@ -592,6 +628,133 @@ public sealed class WorldState
                 BinaryPrimitives.WriteSingleLittleEndian(at, add ? BinaryPrimitives.ReadSingleLittleEndian(at) + value : value);
                 break;
             }
+        }
+    }
+
+    // A trigger table entry as 0x1B1 carries it: u32 0xDEAFFEED, u32 id, u16 flags (+4), u16 state (+0xA), u32 (+6,
+    // the object its script acts on), u32 (+0xC).
+    private const int TriggerIdAt = 4;
+    private const int TriggerFlagsAt = 8;
+    private const int TriggerStateAt = 10;
+    private const int TriggerTimeAt = 16;
+
+    // State bits: 0x8000 holds the trigger, 0x4000 locks it after it fired, until a value with that bit resets it.
+    private const ushort TriggerHeld = 0x8000;
+    private const ushort TriggerLocked = 0x4000;
+
+    /// <summary>Flags (+4) of a trigger that fires on its first bit and then locks itself.</summary>
+    private const ushort TriggerFires = 0x44;
+
+    private static byte[] NewTrigger(uint id, ushort flags, ushort state)
+    {
+        var entry = new byte[TriggerSize];
+        BinaryPrimitives.WriteUInt32LittleEndian(entry, TriggerMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry.AsSpan(TriggerIdAt), id);
+        BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(TriggerFlagsAt), flags);
+        BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(TriggerStateAt), state);
+        return entry;
+    }
+
+    private static uint TriggerId(byte[] entry) => BinaryPrimitives.ReadUInt32LittleEndian(entry.AsSpan(TriggerIdAt));
+
+    private static ushort State(byte[] entry) => BinaryPrimitives.ReadUInt16LittleEndian(entry.AsSpan(TriggerStateAt));
+
+    private static void SetStateField(byte[] entry, int state) =>
+        BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(TriggerStateAt), (ushort)state);
+
+    private static bool Fires(byte[] entry) =>
+        (BinaryPrimitives.ReadUInt16LittleEndian(entry.AsSpan(TriggerFlagsAt)) & TriggerFires) != 0;
+
+    /// <summary>
+    /// cTrigger::setState (0x4754C0): a value with 0x8000 holds the trigger first; a held trigger ignores bit 0, a
+    /// locked one everything; a plain one takes the value's bits; one that fires does so only from state 0 on a
+    /// value with bit 0, taking the value and locking. Firing also schedules its script and an event a second later,
+    /// neither of which changes the server's table.
+    /// </summary>
+    private static void SetState(byte[] entry, ushort value)
+    {
+        int state = State(entry);
+        if ((value & TriggerHeld) != 0)
+        {
+            state |= TriggerHeld;
+            SetStateField(entry, state);
+        }
+        if ((state & TriggerHeld) != 0 && (value & 1) != 0 || (state & TriggerLocked) != 0)
+        {
+            return;
+        }
+        if (!Fires(entry))
+        {
+            SetStateField(entry, state | value);
+            return;
+        }
+        if (state != 0 || (value & 1) == 0)
+        {
+            return;
+        }
+        BinaryPrimitives.WriteUInt32LittleEndian(entry.AsSpan(TriggerTimeAt), 0);
+        SetStateField(entry, state | value | TriggerLocked);
+    }
+
+    /// <summary>
+    /// cTrigger::resetState (0x475650): a value with 0x8000 or 0x4000 releases or unlocks first; a held or locked
+    /// trigger doesn't change further; a plain one loses the value's bits; one that fires does so only when bit 0 is
+    /// set, on a value with bit 0, losing the value's bits and locking.
+    /// </summary>
+    private static void ResetState(byte[] entry, ushort value)
+    {
+        int state = State(entry);
+        if ((value & TriggerHeld) != 0)
+        {
+            state &= ~TriggerHeld;
+        }
+        if ((value & TriggerLocked) != 0)
+        {
+            state &= ~TriggerLocked;
+        }
+        SetStateField(entry, state);
+        if ((state & (TriggerHeld | TriggerLocked)) != 0)
+        {
+            return;
+        }
+        if (!Fires(entry))
+        {
+            SetStateField(entry, state & ~value);
+            return;
+        }
+        if ((state & 1) == 0 || (value & 1) == 0)
+        {
+            return;
+        }
+        SetStateField(entry, (state | TriggerLocked) & ~value);
+    }
+
+    /// <summary>The trigger table entry an object refers to (0x4D41F0): its id and state, null past the table.</summary>
+    public (uint Id, ushort State)? Trigger(int index) =>
+        index >= 0 && index < _triggers.Count ? (TriggerId(_triggers[index]), State(_triggers[index])) : null;
+
+    /// <summary>
+    /// An object with trigger <paramref name="index"/> is used (event 0x21 with no player, 0x418200): with index 0
+    /// nothing happens; a held trigger is released, then one with bit 0 is reset and one without set, on bit 0.
+    /// </summary>
+    public void UseTrigger(int index)
+    {
+        if (index <= 0 || index >= _triggers.Count)
+        {
+            return;
+        }
+        var entry = _triggers[index];
+        if ((State(entry) & TriggerHeld) != 0)
+        {
+            ResetState(entry, TriggerHeld | TriggerLocked);
+        }
+        if ((State(entry) & 1) != 0)
+        {
+            ResetState(entry, 1);
+        }
+        else
+        {
+            SetState(entry, 1);
         }
     }
 

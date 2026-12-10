@@ -313,7 +313,12 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     player's objects go to another (`0x168`, leaving).
   - `0x18A {u32 ref, u32 type}[]`: object types change in the server's copy.
   - `0x18C` / `0x18D {u32 chest, ...}`: a chest opens / closes (flag 0x4000); one already so is left alone. The
-    opener gets `0x18B` with the same body (origin 0), the players around its hero the message.
+    chest switches its trigger (see Triggers), the opener gets `0x18B` with the same body (origin 0), the players
+    around its hero the message, and the players in the world without that hero's sector loaded `0x1B0` / `0x1AF`
+    with the trigger's id and state.
+  - `0x111` / `0x112 {u32 door}` (`0x4C7881`, `0x4C7758`): a door whose trigger is set / not set switches it; then
+    the players around the sender's hero get the message, the others in the world `0x1AF` / `0x1B0` with the
+    trigger's id and state. A missing door drops it.
   - `0x19C` / `0x19D {u32 ref, u32 slot}` from the object's owner: the server sends its copy to that slot,
     `0x169` if the player has it, else `0x16F`.
   - `0x11E {u32 creature, u32 slot, u32 item}`: a creature equips an item; dropped for a slot past 18. First
@@ -465,11 +470,28 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     pair with key `((x << 14 | y) << 4) | (z < 2 ? 0 : z)` in `0x1B3` to the value; one that has it already ends
     the run.
 
-  Not applied here: the trigger table's entries for `0x1AE`..`0x1B0` (they run the trigger's state machine,
-  `0x4754C0`), `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1D1` (functions of the quest manager not looked into), and
-  what the original adds to `0x1B3`'s first map and name hashes when objects are created. Checked against the
+  Not applied here: `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1D1` (functions of the quest manager not looked into),
+  and what the original adds to `0x1B3`'s first map and name hashes when objects are created. Checked against the
   original on a recorded session: `0x1B1` and `0x1B4` are the same bytes, `0x1B2` but for the stack bytes the
   original leaves after a new name, `0x1B3` but for those maps.
+- Triggers, the table `0x1B1` carries (16 bytes each in memory: u32 id, u16 flags +4, u32 +6 the object its script
+  acts on, u16 state +0xA, u32 +0xC):
+  - `0x1AE {u32 id, u32 flags, u32 state, char name[]}` puts `{id, flags, 0, state, 0}` at the id, the table grown
+    with empty entries (id 0: at the end, with that id), and names it; its state machine then runs on a copy only.
+  - `0x1B0` / `0x1AF {u32 id, u32 value}`: setState / resetState of the entry, if its id is that id.
+  - setState (`0x4754C0`): a value with 0x8000 holds the trigger first; a held trigger ignores a value with bit 0,
+    a locked one (0x4000) everything; a trigger without flags 0x44 takes the value's bits; one with them fires only
+    from state 0 on a value with bit 0: the state becomes the value with 0x4000, +0xC is cleared, and its script and
+    an event a second later are scheduled, neither of which changes the table.
+  - resetState (`0x475650`): a value with 0x8000 / 0x4000 releases / unlocks first; a held or locked trigger
+    doesn't change further; one without flags 0x44 loses the value's bits; one with them fires only when bit 0 is
+    set, on a value with bit 0: it loses the value's bits and locks. Only a client's value with 0x4000 unlocks.
+  - An object used (event 0x21 from the server, `0x418200`, the base of doors, chests and creatures) switches the
+    trigger its +0x34 names (`0x174 {u32 ref, u32 index}` sets it): none with index 0; a held trigger is released
+    (resetState 0xC000), then one with bit 0 gets resetState 1, one without setState 1. Past the table the original
+    has no entry and sends nothing.
+
+  Checked against the original: the states doors and chests send and the trigger table a joiner gets are the same.
 - `0x122` (a player's inventory), `0x123` and `0x197` (the client's free refs, `0x4C82C9`, only checked and
   logged): the server keeps them to itself.
 - `0x151`, empty: a player joined (origin: that player).
@@ -537,9 +559,8 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 2 | every other type the original handles |
 
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
-`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: `0x1AF` /
-`0x1B0` with a door's or chest's trigger state for the players without its sector (mode 4), the mounts' `0x169` (this
-server doesn't know who rides what), and a
+`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: the mounts' `0x169`
+(this server doesn't know who rides what), and a
 pingpong bat's or ball's owner when the new one has no player. In the pingpong minigame `0x1A4` / `0x1A5 {u32 bat,
 u32 slot, u32 ball}` (`0x4C95F6`) give the bat to that player unless it owns it or batted last (object +0x68), and
 with `0x1A4` the ball too.
