@@ -208,6 +208,15 @@ public sealed partial class GameSession
             case 0x19C or 0x19D:
                 OnSendObjectTo(player, body);
                 return;
+            case JoinParty:
+                OnJoinParty(player, message);
+                return;
+            case InviteToParty:
+                OnInviteToParty(player, message);
+                return;
+            case LeaveParty:
+                OnLeaveParty(player, message);
+                return;
         }
 
         if (VanillaIgnored.Contains(message.Type))
@@ -607,7 +616,12 @@ public sealed partial class GameSession
     /// The calendar goes to a player on joining and with every 0x148 once it is in the world (0x4D4230); the
     /// original has no timer for it.
     /// </summary>
-    private void SendCalendar(Player player) => Send(player, MessageType.Calendar, _calendar.ToMessageBody(), origin: 0);
+    private void SendCalendar(Player player)
+    {
+        var body = _calendar.ToMessageBody();
+        _parties.Write(body.AsSpan(CalendarPartyInfo), player.Slot);
+        Send(player, MessageType.Calendar, body, origin: 0);
+    }
 
     /// <summary>0x043 from a client: answered with 0x044 {its two dwords, server time}.</summary>
     private void OnTimeSync(Player player, ReadOnlySpan<byte> body)

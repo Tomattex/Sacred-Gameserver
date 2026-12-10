@@ -298,10 +298,21 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
   - `0x140 {u32 item, i32 x, i32 y, u32 layer, u32 sector}`: the owner drops an item; `0x147`, a throw, may move
     anyone's. The item is back in the world at that place, `UpdateSector` sends it to the players that lack it.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
-  u16 minute, u16 second}`, the rest zero. Measured on the original: it starts at 08:00 of 14.02.1370 and runs 24
-  times faster than real time. Sent on joining, with the answer to every `0x148` of a player in the world
-  (`0x4D4230`) and every 30 s to the players in the world. The original fills in more: the weather of the player's sector (sector table +4..+0x23)
-  and region data.
+  u16 minute, u16 second}`, at +0x1B4 the party info (below), the rest zero. Measured on the original: it starts at
+  08:00 of 14.02.1370 and runs 24 times faster than real time, and stands still while the session is paused. Sent
+  on joining, with the answer to every `0x148` of a player in the world (`0x4D4230`) and every 30 s to the players
+  in the world. The original fills in more: the weather of the player's sector (sector table +4..+0x23) and region
+  data.
+- Parties (teams; singleton `0x475AA0`): per slot a team 1..16 (0 none), bit 31 marking its leader, at most 8
+  members; and per slot the invitations it sent and received (slot masks). The party info a player gets, `0x13A`
+  and the calendar's +0x1B4, is `{u32 team[16], u32 its invitations sent, u32 received}` (0x48 bytes).
+  - `0x138 {u32 team}`: the sender joins the team (`0x475CF0`; its first member leads it, a full one refuses, the
+    old team isn't left first) and loses its invitations (`0x475F80`); every other player gets the message.
+  - `0x139 {u32 slot}`: the sender invites that player, who alone gets the message, with the sender as origin.
+  - `0x13B {u32 team, u32 slot}`: that player, whoever sends it, leaves its team and loses its invitations; a
+    leaving leader hands over to the lowest other member. Every other player gets the message.
+  - Each is answered with `0x13A` to the sender, origin 0. A player leaving the game leaves its team; nothing is
+    sent. Broadcast mode 5 reaches the members of the sender's team, if it has two or more, in the world or not.
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
@@ -414,10 +425,9 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 2 | every other type the original handles |
 
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
-`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: parties
-(mode 5 goes to the players in the world), the mode 4 messages (`0x1AF` / `0x1B0` with a door's or chest's trigger
-state, the hero's `0x169` once a second for the players without its sector), and the owner changes of `0x12F`,
-`0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
+`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: the mode 4
+messages (`0x1AF` / `0x1B0` with a door's or chest's trigger state, the hero's `0x169` once a second for the players
+without its sector), and the owner changes of `0x12F`, `0x17A`, `0x17F`, `0x1A4` and `0x1A5`.
 
 ## LAN game list
 

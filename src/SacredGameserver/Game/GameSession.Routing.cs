@@ -24,7 +24,7 @@ public sealed partial class GameSession
         /// <summary>Mode 3: the players in the world with the object's sector loaded.</summary>
         SectorLoaded,
 
-        /// <summary>Mode 5: the origin's party. Parties are not kept yet, so this is <see cref="InWorld"/>.</summary>
+        /// <summary>Mode 5: the sender's party, if it has two members or more; in the world or not.</summary>
         Party,
 
         /// <summary>Mode 6: the players that have the object.</summary>
@@ -244,7 +244,8 @@ public sealed partial class GameSession
             var takes = route switch
             {
                 Route.Everyone => true,
-                Route.InWorld or Route.Party => inWorld,
+                Route.InWorld => inWorld,
+                Route.Party => _parties.SameParty(sender.Slot, p.Slot),
                 Route.SectorLoaded => inWorld && _sectors.IsLoaded(sector, p.Slot),
                 Route.KnowsObject => _world.Knows(reference, p.Slot),
                 Route.HeroInSector => inWorld && HeroSector(p.Slot) == sector,

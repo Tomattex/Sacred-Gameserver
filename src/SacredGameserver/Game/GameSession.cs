@@ -408,6 +408,8 @@ public sealed partial class GameSession
         _world.Remove(player.Slot);
         _world.Forget(player.Slot);
         _sectors.Forget(player.Slot);
+        _parties.Leave(player.Slot);
+        _parties.ClearInvitations(player.Slot);
         if (player.IsHost)
         {
             ChooseNewHost();
@@ -447,6 +449,7 @@ public sealed partial class GameSession
         _worldState.Clear();
         _regionKills = new RegionKills();
         _hunt = new HuntLists();
+        _parties = new Parties();
         _hardcore = false;
         _savegame = false;
         Locked = false;
