@@ -493,6 +493,10 @@ public sealed class WorldState
                 case 0x1D1 when body.Length >= 4:
                     AddToNamed(body);
                     return true;
+                case 0x1C1 when body.Length >= 4:
+                    // {u32 ref}: the creature died (0x44D470 with a creature's records).
+                    OnDeath(BinaryPrimitives.ReadUInt32LittleEndian(body), creature: true);
+                    return true;
                 case 0x18F when body.Length >= 20 && BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) == 0:
                     ChangeGroup(BinaryPrimitives.ReadUInt32LittleEndian(body[8..]), BinaryPrimitives.ReadUInt32LittleEndian(body[12..]),
                         BinaryPrimitives.ReadUInt32LittleEndian(body[16..]));
@@ -775,6 +779,134 @@ public sealed class WorldState
         if (hash != BinaryPrimitives.ReadUInt32LittleEndian(data[8..]))
         {
             _nameHashes[hash] = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        }
+    }
+
+    /// <summary>
+    /// An object leaves the server's copy (0x46B3A0, 0x44CC00). A cObject3D's ref leaves its sector's list in 0x1B3's
+    /// map (key 0xFFFF0000 | sector); unless it is flagged 0x90000000 its name hash goes (data +37, or the type's
+    /// default name when 0); an open chest's or a creature's death records go (OnDeath); its entries go from its
+    /// quest's (data +101) list of 44-byte entries and from 0x1B1's map of 8-byte entries; a creature leaves its
+    /// group (data +225). <paramref name="created"/> is the type it was created with, which chose its class;
+    /// <paramref name="type"/> its type now.
+    /// </summary>
+    public void Remove(uint reference, uint created, uint type, ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 121 || ObjectTypes.IsEffectOrArrow(created) || BinaryPrimitives.ReadUInt32LittleEndian(data) != 0xFEEDF00D ||
+            BinaryPrimitives.ReadUInt32LittleEndian(data[41..]) != 0xF00DFACE)
+        {
+            return;
+        }
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(data[12..]);
+        ChangeGroup(1, 0xFFFF0000 | BinaryPrimitives.ReadUInt16LittleEndian(data[16..]), reference);
+        if ((flags & 0x90000000) == 0)
+        {
+            var hash = BinaryPrimitives.ReadUInt32LittleEndian(data[37..]);
+            _nameHashes.Remove(hash != 0 ? hash : ObjectTypes.DefaultName(type));
+        }
+        if (ObjectTypes.IsChest(type) && (flags & WorldCache.Open) != 0)
+        {
+            OnDeath(reference, creature: false);
+        }
+        else if (ObjectTypes.IsCreature(type))
+        {
+            OnDeath(reference, creature: true);
+        }
+        var quest = BinaryPrimitives.ReadInt16LittleEndian(data[101..]);
+        if (quest >= 0 && quest < _quests.Count)
+        {
+            _quests[quest] = WithoutQuestEntry(_quests[quest], reference);
+        }
+        foreach (var key in _map1.Keys.ToList())
+        {
+            _map1[key] = WithoutEntries(_map1[key], reference);
+        }
+        if (ObjectTypes.IsCreature(created) && data.Length >= 229 && BinaryPrimitives.ReadUInt32LittleEndian(data[121..]) == 0xC0DEF00D &&
+            BinaryPrimitives.ReadUInt32LittleEndian(data[225..]) is var group and not 0)
+        {
+            ChangeGroup(1, group, reference);
+        }
+    }
+
+    /// <summary>
+    /// A quest without its 44-byte entry for <paramref name="reference"/> (the first dword), the last one taking its
+    /// place; a list over 10000 entries is emptied instead.
+    /// </summary>
+    private static byte[] WithoutQuestEntry(byte[] quest, uint reference)
+    {
+        var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(quest.AsSpan(24));
+        var entries = Enumerable.Range(0, count).Select(i => quest.AsSpan(28 + 44 * i, 44).ToArray()).ToList();
+        if (count > 10000)
+        {
+            entries.Clear();
+        }
+        else if (entries.FindIndex(e => BinaryPrimitives.ReadUInt32LittleEndian(e) == reference) is var i and >= 0)
+        {
+            entries[i] = entries[^1];
+            entries.RemoveAt(count - 1);
+        }
+        else
+        {
+            return quest;
+        }
+        var tail = quest.AsSpan(28 + 44 * count);
+        var result = new byte[28 + 44 * entries.Count + tail.Length];
+        quest.AsSpan(0, 24).CopyTo(result);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(24), (uint)entries.Count);
+        for (var e = 0; e < entries.Count; e++)
+        {
+            entries[e].CopyTo(result, 28 + 44 * e);
+        }
+        tail.CopyTo(result.AsSpan(28 + 44 * entries.Count));
+        return result;
+    }
+
+    /// <summary>
+    /// A list {u32 n, n x 8 bytes} of 0x1B1's map without the entries whose first u16 is <paramref name="reference"/>,
+    /// the first such taken out each time and the last entry put in its place; a list over 1000 entries is kept.
+    /// </summary>
+    private static byte[] WithoutEntries(byte[] list, uint reference)
+    {
+        var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(list);
+        var entries = Enumerable.Range(0, count).Select(i => list.AsSpan(4 + 8 * i, 8).ToArray()).ToList();
+        if (count > 1000 || !entries.Exists(e => BinaryPrimitives.ReadUInt16LittleEndian(e) == reference))
+        {
+            return list;
+        }
+        while (entries.FindIndex(e => BinaryPrimitives.ReadUInt16LittleEndian(e) == reference) is var i and >= 0)
+        {
+            entries[i] = entries[^1];
+            entries.RemoveAt(entries.Count - 1);
+        }
+        var result = new byte[4 + 8 * entries.Count];
+        BinaryPrimitives.WriteUInt32LittleEndian(result, (uint)entries.Count);
+        for (var e = 0; e < entries.Count; e++)
+        {
+            entries[e].CopyTo(result, 4 + 8 * e);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// OnDeath (0x44D470), on 0x1B2's death records {u32 ref, char text[64]}: those of the ref that its death sets off
+    /// (a creature's: text without ':' or with "See:"; an item's: "Take:" or "Use:") go, but for "wegw" ones, the
+    /// first such taken out each time and the last record put in its place. Over 60000 records, all go.
+    /// </summary>
+    private void OnDeath(uint reference, bool creature)
+    {
+        if (_deaths.Count > 60000)
+        {
+            _deaths.Clear();
+            return;
+        }
+        bool Starts(byte[] record, string prefix) => record.AsSpan(4).StartsWith(Encoding.ASCII.GetBytes(prefix));
+        bool Goes(byte[] record) =>
+            BinaryPrimitives.ReadUInt32LittleEndian(record) == reference && !Starts(record, "wegw") &&
+            (creature ? !CString(record.AsSpan(4)).Contains((byte)':') || Starts(record, "See:") : Starts(record, "Take:") || Starts(record, "Use:"));
+        while (_deaths.FindIndex(Goes) is var i and >= 0)
+        {
+            _deaths[i] = _deaths[^1];
+            _deaths.RemoveAt(_deaths.Count - 1);
         }
     }
 

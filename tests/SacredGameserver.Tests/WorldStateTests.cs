@@ -203,6 +203,54 @@ public class WorldStateTests
     }
 
     [Fact]
+    public void RemovedObjectsLeaveTheState()
+    {
+        var state = Uploaded();
+        // A creature: data with the cObject3D header at +41, sector 0x959, quest 0 at +101, the creature header at +121
+        // and group 0x28 at +225.
+        var data = new byte[240];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), 30);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), 288);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(16), 0x959);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(37), 0xAB);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(41), 0xF00DFACE);
+        BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(101), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(121), 0xC0DEF00D);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(225), 0x28);
+        state.RegisterCreate(0x16E, [.. BitConverter.GetBytes(30), .. BitConverter.GetBytes(288), .. data]);
+        state.Apply(0x18F, Body(0, 0, 0, unchecked((int)0xFFFF0959), 30));
+        state.Apply(0x18F, Body(0, 0, 0, 0x28, 31));
+        state.Apply(0x18F, Body(0, 0, 0, 0x28, 30));
+        byte[] Entry(int reference) => [.. BitConverter.GetBytes(reference), .. new byte[40]];
+        state.Apply(0x1BC, Body(0, new byte[24], 3, Entry(30), Entry(32), Entry(30), 0));
+        foreach (var (reference, text) in new[] { (30, "plain"), (30, "Use:x"), (30, "wegw"), (30, "See:y"), (33, "z") })
+        {
+            var death = new byte[68];
+            BinaryPrimitives.WriteInt32LittleEndian(death, reference);
+            Encoding.ASCII.GetBytes(text).CopyTo(death, 4);
+            state.Apply(0x1C2, death);
+        }
+
+        state.Remove(30, 288, 288, data);
+        var answer = state.Write1B3();
+        Assert.Equal(0u, Count(answer, 6));
+        // The sector's list is empty, group 0x28 keeps 31.
+        Assert.Equal([0x28, 1, 31], new[] { 0, 4, 8 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(40 + o))));
+        Assert.Equal([unchecked((int)0xFFFF0959), 0], new[] { 12, 16 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(40 + o))));
+        // The quest's first entry for 30 went, the last taking its place.
+        var quests = state.Write1B4();
+        const int questAt = 40;
+        Assert.Equal([2, 30, 32], new[] { 24, 28, 72 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(quests.AsSpan(questAt + o))));
+        // The creature's death records went but "Use:" and "wegw".
+        var deaths = state.Write1B2(new RegionKills());
+        Assert.Equal(3u, Count(deaths, 3));
+
+        state.Apply(0x1C1, Body(30));
+        Assert.Equal(3u, Count(state.Write1B2(new RegionKills()), 3));
+    }
+
+    [Fact]
     public void ACutShortUploadChangesNothing()
     {
         var state = new WorldState();

@@ -227,11 +227,11 @@ copy is gone and the ref free. A creature's equipment (19 slots, the 19th the mo
 the mount only if it is carried and no horse (kind 4: types 201, 261, 550..558), after its own equipment.
 `0x166` / `0x167 {u32 ref}` from a client (`0x4C4D86`): destroying an item a hero wears kicks that hero's player
 (reason 14) instead; the sender no longer has the object, and unless it owns it that is all; the owner destroys
-it, `0x166` forcing that type. A missing object's ref, if the sender's, is free again. The server learns what a
-creature wears from `0x11E` / `0x11D {u32 creature, u32 slot, u32 item}` and which inventory holds an item from
-`0x13F` / `0x13E {u32 item, u32 cell, u32 inventory}` (1..16 a hero's, 0x11 the second; put in, it is carried).
-The original also knows the equipment a creature's data carries; this server doesn't parse it, so a leaver's items
-worn since it loaded go to the host instead of being destroyed.
+it, `0x166` forcing that type. A missing object's ref, if the sender's, is free again. A creature's equipment is
+the 19 refs in its data at +125, after the creature's own header `0xC0DEF00D` at +121, taken in every full read
+(all creates and updates but `0x16D`; `0x436828`), and what `0x11E` / `0x11D {u32 creature, u32 slot, u32 item}`
+change since. Which inventory holds an item comes from `0x13F` / `0x13E {u32 item, u32 cell, u32 inventory}`
+(1..16 a hero's, 0x11 the second; put in, it is carried).
 
 Mercenaries: `0x12F {u32 master, u32 creature, u32 active}` (`0x4C5B1A`) has a hero hire a creature (the hero's
 list +0x39C, the creature's master +0x251); if another hero had it, that hero's player first gets `0x12E {u32 old
@@ -492,13 +492,24 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     cObject3D (`0x418E30`, every class but the effects, 12, and the arrows, 27, whose readers skip it) it sets the
     name hash in `0x1B3` at the object data's +37 to the data's ref when the hash isn't the data's type
     (`0x44DAB0`). The data has to carry both headers, `0xFEEDF00D` and, at +41, `0xF00DFACE`.
+  - An object leaving the server's copy (destroyed, or replaced by a create of its ref; `0x46B3A0`, `0x44CC00`), if
+    a cObject3D: its ref leaves its sector's list (key `0xFFFF0000 | sector`); unless it is flagged `0x90000000`, its
+    name hash goes (data +37, or its type's default name when 0: the type itself but for a few, none for class 26);
+    an open chest's (class 4, flag `0x4000`) or a creature's death records go (OnDeath, below); its entry (first
+    dword the ref) goes from its quest's (data +101, i16) list of 44-byte entries, the last taking its place, all of
+    them over 10000; entries whose first u16 is the ref go from `0x1B1`'s map of 8-byte entries, one at a time, the
+    last taking each one's place (lists over 1000 kept); a creature leaves its group's list (data +225, the
+    creature's own data starting at +121 with `0xC0DEF00D`). The original also destroys what the creature wears.
+  - `0x1C1 {u32 ref}`, a creature died: OnDeath (`0x44D470`) on `0x1B2`'s death records `{u32 ref, char text[64]}`:
+    those of the ref that the death sets off (a creature's: text without ':' or starting "See:"; an item's: "Take:"
+    or "Use:"), but for ones starting "wegw", go, the first such each time, the last record taking its place; over
+    60000 records, all go.
 
   Lists grown by an index get empty records; the original's are default-constructed objects whose fixed fields hold
   whatever was in memory. Not applied here: `0x1CD {u32 key, u32, u32, ...}` (`0x44C560`), which looks a creature up
-  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it, and what a destroyed object takes out
-  of the state (`0x44CC00`: its name hash, its ref from its sector's list, ...). Checked against the original on a
-  recorded session and with crafted messages: `0x1B1` and `0x1B3` are the same bytes, `0x1B2` but for the stack
-  bytes the original leaves after a new name, `0x1B4` but for the memory in grown records.
+  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it. Checked against the original on a
+  recorded session and with crafted messages, creates and destroys: `0x1B1` and `0x1B3` are the same bytes, `0x1B2`
+  but for the stack bytes the original leaves after a new name, `0x1B4` but for the memory in grown records.
 - Triggers, the table `0x1B1` carries (16 bytes each in memory: u32 id, u16 flags +4, u32 +6 the object its script
   acts on, u16 state +0xA, u32 +0xC):
   - `0x1AE {u32 id, u32 flags, u32 state, char name[]}` puts `{id, flags, 0, state, 0}` at the id, the table grown

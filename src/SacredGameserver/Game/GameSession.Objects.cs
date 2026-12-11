@@ -529,8 +529,17 @@ public sealed partial class GameSession
         {
             Multicast(type, BitConverter.GetBytes(reference), 0, p => p.Slot != owner && _world.Knows(reference, p.Slot));
         }
+        RemoveFromWorldState(reference);
         _world.Remove(reference);
         _refs.Free(reference);
+    }
+
+    private void RemoveFromWorldState(int reference)
+    {
+        if (_world.LatestData(reference) is { } latest && _world.CreatedType(reference) is { } created)
+        {
+            _worldState.Remove((uint)reference, created, _world.TypeOf(reference) ?? created, latest.Data);
+        }
     }
 
     private bool IsLiveObject(int reference) =>

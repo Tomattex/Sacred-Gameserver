@@ -28,6 +28,7 @@ public sealed class WorldCache
     // The object's data starts with its own header: u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector,
     // i32 x, i32 y, u8 layer. It carries the position also when the message doesn't.
     private const uint DataMagic = 0xFEEDF00D;
+    private const uint CreatureMagic = 0xC0DEF00D;
     private const int DataHeaderSize = 27;
 
     // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed, 0x10000000
@@ -67,13 +68,13 @@ public sealed class WorldCache
         if (IsCreate(type))
         {
             // A create makes the creator the only player that knows the object (0x4CE750). What the server learned
-            // from other messages, where the object is kept and what it wears, stays.
+            // from other messages, where the object is kept and what it wears (unless the data says), stays.
             var previous = _objects.GetValueOrDefault(reference);
             _objects[reference] = new Entry(owner, type, body.ToArray())
             {
                 Known = Bit(owner),
                 Holder = previous?.Holder ?? 0,
-                Equipment = previous?.Equipment,
+                Equipment = EquipmentIn(type, body) ?? previous?.Equipment,
                 Master = previous?.Master ?? 0,
                 TriggerIndex = previous?.TriggerIndex ?? 0,
                 Mercenaries = previous?.Mercenaries,
@@ -85,8 +86,29 @@ public sealed class WorldCache
             entry.UpdateType = type;
             entry.UpdateBody = body.ToArray();
             entry.TypeOverride = null;
+            entry.Equipment = EquipmentIn(type, body) ?? entry.Equipment;
         }
         return type;
+    }
+
+    /// <summary>
+    /// A creature's equipment slots in a full create or update (all but 0x16D; 0x436828): data +125, after the
+    /// creature's own header 0xC0DEF00D at +121; null for other objects and messages.
+    /// </summary>
+    private static int[]? EquipmentIn(ushort type, ReadOnlySpan<byte> body)
+    {
+        var at = HasPosition(type) ? PositionHeaderSize : 8;
+        if (type == CreateOther || body.Length < at + 125 + 4 * EquipmentSlots || DataType(type, body) is not { } dataType ||
+            !ObjectTypes.IsCreature(dataType) || BinaryPrimitives.ReadUInt32LittleEndian(body[(at + 121)..]) != CreatureMagic)
+        {
+            return null;
+        }
+        var slots = new int[EquipmentSlots];
+        for (var i = 0; i < EquipmentSlots; i++)
+        {
+            slots[i] = BinaryPrimitives.ReadInt32LittleEndian(body[(at + 125 + 4 * i)..]);
+        }
+        return slots;
     }
 
     public void Remove(int reference) => _objects.Remove(reference);

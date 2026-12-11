@@ -136,7 +136,7 @@ public sealed partial class GameSession
             case HuntLists.SetCreatures or HuntLists.SetItems or HuntLists.SetOther:
                 _hunt.Set(message.Type, body);
                 break;
-            case 0x15D or >= 0x185 and <= 0x188 or 0x18F or >= 0x1AE and <= 0x1B0 or 0x1B7 or 0x1B8 or >= 0x1BA and <= 0x1C0 or 0x1C2 or
+            case 0x15D or >= 0x185 and <= 0x188 or 0x18F or >= 0x1AE and <= 0x1B0 or 0x1B7 or 0x1B8 or >= 0x1BA and <= 0x1C2 or
                 >= 0x1C5 and <= 0x1C9 or 0x1CB or 0x1CE or 0x1CF or 0x1D0 or 0x1D1:
                 // The world state changes, then the message is routed (to the players in the world, 0x18F to its slot).
                 _worldState.Apply(message.Type, body);
@@ -324,6 +324,11 @@ public sealed partial class GameSession
             return;
         }
         var origin = OriginOf(player, message);
+        if (WorldCache.IsCreate(message.Type) && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)))
+        {
+            // A create over a live object takes the old one out of the server's copy first (0x46ADD0).
+            RemoveFromWorldState(BinaryPrimitives.ReadInt32LittleEndian(body));
+        }
         var type = message.Type is FxUpdate or StatDataUpdate or ObjectChange
             ? message.Type
             : _world.Record(player.Slot, message.Type, body);

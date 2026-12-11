@@ -40,7 +40,7 @@ Not yet:
 - The original's own object model: it rebuilds every object and serializes it with its own changes (a few
   flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
   that copy; this server passes on the data the owner sent, to every player in the world.
-- Part of the world state: the quest manager's 0x1CD, and what destroying an object takes out of it
+- Part of the world state: the quest manager's 0x1CD
 - Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
   client's own savegames, not yet in a game
 - The item checks: whether a trade's items fit the partner's inventory, and CheckItem (the original recomputes
