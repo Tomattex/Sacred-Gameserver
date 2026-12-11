@@ -447,7 +447,8 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     a map {u32 key, u32 n, n x 8}, 16-, 36- (the variables) and 16-byte records, a map {u32 key, u32 n, n x 32},
     the trigger table (20-byte entries `{u32 0xDEAFFEED, u32 id, u16 flags, u16 state, u32, u32}`, which an upload
     only grows) and the hunt lists A, B, C. The answer has the same format; maps come in key order.
-  - `0x1B2`: records {0x80 bytes, u32 n, n x u32}, 0x80-byte records, per sector {u32 sector, u32 n, n x 76}
+  - `0x1B2`: a map by name {char name[0x80], u32 n, n x u32 ref} (a tree ordered by `_stricmp`, the first record
+    of a name kept), 0x80-byte records, per sector {u32 sector, u32 n, n x 76}
     (each listed sector replaced), the deaths (68 bytes), 72-, 100- and 60-byte records. The answer lists only
     sectors with records, ascending, sets h7 = 10 and ends with the region kill table's first ten entries
     `{u32 left, u8 index, u8 flag, u16 0}`.
@@ -470,10 +471,25 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     pair with key `((x << 14 | y) << 4) | (z < 2 ? 0 : z)` in `0x1B3` to the value; one that has it already ends
     the run.
 
-  Not applied here: `0x1B8`, `0x1BE`, `0x1C5`, `0x1CD`, `0x1D1` (functions of the quest manager not looked into),
-  and what the original adds to `0x1B3`'s first map and name hashes when objects are created. Checked against the
-  original on a recorded session: `0x1B1` and `0x1B4` are the same bytes, `0x1B2` but for the stack bytes the
-  original leaves after a new name, `0x1B3` but for those maps.
+  - `0x1B8 {u32 pool, u32 todo[25], u32 n, u32 quest}` (TRIGGER_UPDATE_QUEST, `0x44C3C0`): each of the first n
+    to-dos gets 0x1000000 added to its entry in the pool's first list and, unless quest is -1, goes to the end of the
+    quest's last list. The original checks no index.
+  - `0x1BE {u32 index, u32 length, quest record, u32 values[]}` (`0x497A20`): the quest is set (grown to the index),
+    then the first list of the pool its byte 1 names becomes the values followed by 0x20 zeros.
+  - `0x1C5 {u32 add, u32 key, u32 other, u8 entry[32]}` (`0x44BFC0`), on `0x1B1`'s map of 32-byte entries: adding
+    puts the entry at the end of the key's list and, if other differs, of other's; a key without a list gets a copy
+    of one temporary list that collects the entry each time, so a second new key gets it twice. Otherwise, in both
+    lists, each entry whose first 12 bytes are zero (the empty temporary list it is compared with) is replaced by
+    the last one, which isn't looked at again; a list over 65000 entries is emptied.
+  - `0x1D1 {u32 ref, char name[127]}` (`0x44C9E0`): the ref goes to the end of the name's list in `0x1B2`'s map by
+    name; a new name gets a list of its own.
+
+  Lists grown by an index get empty records; the original's are default-constructed objects whose fixed fields hold
+  whatever was in memory. Not applied here: `0x1CD {u32 key, u32, u32, ...}` (`0x44C560`), which looks a creature up
+  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it, and what the original adds to
+  `0x1B3`'s first map and name hashes when objects are created. Checked against the
+  original on a recorded session and with crafted messages: `0x1B1` is the same bytes, `0x1B2` but for the stack bytes
+  the original leaves after a new name, `0x1B3` but for those maps, `0x1B4` but for the memory in grown records.
 - Triggers, the table `0x1B1` carries (16 bytes each in memory: u32 id, u16 flags +4, u32 +6 the object its script
   acts on, u16 state +0xA, u32 +0xC):
   - `0x1AE {u32 id, u32 flags, u32 state, char name[]}` puts `{id, flags, 0, state, 0}` at the id, the table grown

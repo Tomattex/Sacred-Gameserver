@@ -118,6 +118,53 @@ public class WorldStateTests
     }
 
     [Fact]
+    public void QuestManagerMessagesChangeTheirLists()
+    {
+        var state = Uploaded();
+        // Pools {id, 64 bytes, 5 u32, list, list, list, list} and quests {8 bytes with the pool at +1, 16 bytes, list
+        // of 44-byte entries, list}.
+        byte[] pool = Body(7, new byte[64], new byte[20], 3, 10, 20, 30, 0, 0, 0);
+        byte[] quest = Body(new byte[] { 9, 0, 0, 0, 0, 0, 0, 0 }, new byte[16], 0, 1, 5);
+        state.Apply(0x1BB, Body(0, pool));
+        state.Apply(0x1BC, Body(0, quest));
+        var todo = new byte[0x70];
+        BinaryPrimitives.WriteInt32LittleEndian(todo.AsSpan(4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(todo.AsSpan(0x68), 1);
+        state.Apply(0x1B8, todo);
+        var answer = state.Write1B4();
+        // The pool's entry 2 got 0x1000000; the quest's last list got 2; quests grew by 0x20 empty ones.
+        Assert.Equal(0x100001Eu, BinaryPrimitives.ReadUInt32LittleEndian(answer.AsSpan(40 + 88 + 12)));
+        Assert.Equal(0x20u, Count(answer, 5));
+        var questAt = 40 + 104 + 12;
+        Assert.Equal([2, 5, 2], new[] { 28, 32, 36 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(questAt + o))));
+
+        state.Apply(0x1BE, Body(1, quest.Length, quest, 100, 200));
+        answer = state.Write1B4();
+        Assert.Equal(2u + 0x20, BinaryPrimitives.ReadUInt32LittleEndian(answer.AsSpan(40 + 88)));
+        Assert.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(answer.AsSpan(40 + 92)));
+
+        // 0x1C5: two new keys share one growing list; removing drops entries starting with 12 zero bytes.
+        var entry = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        state.Apply(0x1C5, Body(1, 77, 78, entry));
+        state.Apply(0x1C5, Body(1, 77, 77, new byte[32]));
+        Assert.Equal(2u, Count(state.Write1B1(new HuntLists()), 5));
+        const int mapAt = 40 + 0x80 + 0x2198 + 0x1800;
+        var written = state.Write1B1(new HuntLists());
+        Assert.Equal([77, 2, 78, 2], new[] { 0, 4, 72, 76 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(written.AsSpan(mapAt + o))));
+        state.Apply(0x1C5, Body(0, 77, 77, entry));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(state.Write1B1(new HuntLists()).AsSpan(mapAt + 4)));
+
+        // 0x1D1: names in case-blind order, a known one's list grows.
+        state.Apply(0x1D1, Body(5, "beta"));
+        state.Apply(0x1D1, Body(6, "Alpha"));
+        state.Apply(0x1D1, Body(7, "ALPHA"));
+        var named = state.Write1B2(new RegionKills());
+        Assert.Equal(2u, Count(named, 0));
+        Assert.Equal("Alpha", Encoding.ASCII.GetString(named, 40, 5));
+        Assert.Equal([2, 6, 7], new[] { 0x80, 0x84, 0x88 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(named.AsSpan(40 + o))));
+    }
+
+    [Fact]
     public void ACutShortUploadChangesNothing()
     {
         var state = new WorldState();

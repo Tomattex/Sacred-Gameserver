@@ -136,8 +136,8 @@ public sealed partial class GameSession
             case HuntLists.SetCreatures or HuntLists.SetItems or HuntLists.SetOther:
                 _hunt.Set(message.Type, body);
                 break;
-            case 0x15D or >= 0x185 and <= 0x188 or >= 0x1AE and <= 0x1B0 or 0x1B7 or >= 0x1BA and <= 0x1BD or 0x1BF or 0x1C0 or 0x1C2 or
-                >= 0x1C6 and <= 0x1C9 or 0x1CB or 0x1CE or 0x1CF or 0x1D0:
+            case 0x15D or >= 0x185 and <= 0x188 or >= 0x1AE and <= 0x1B0 or 0x1B7 or 0x1B8 or >= 0x1BA and <= 0x1C0 or 0x1C2 or
+                >= 0x1C5 and <= 0x1C9 or 0x1CB or 0x1CE or 0x1CF or 0x1D0 or 0x1D1:
                 // The world state changes, then the message goes to the players in the world.
                 _worldState.Apply(message.Type, body);
                 break;

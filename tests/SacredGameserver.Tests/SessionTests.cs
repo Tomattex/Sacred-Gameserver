@@ -236,10 +236,26 @@ internal sealed class FakeClient : IAsyncDisposable
 
     private readonly Queue<GameMessage> _pending = new();
 
+    // A read that outlasted its caller's wait goes on for the next caller, so no frame is ever cut in half.
+    private Task<TinCatFrame?>? _read;
+
+    /// <summary>The next frame (null: the server closed), or false when none came within <paramref name="wait"/>.</summary>
+    private async Task<(bool Got, TinCatFrame? Frame)> NextFrameAsync(TimeSpan wait)
+    {
+        _read ??= _stream.ReadAsync(CancellationToken.None).AsTask();
+        if (await Task.WhenAny(_read, Task.Delay(wait)) != _read)
+        {
+            return (false, null);
+        }
+        var frame = await _read;
+        _read = null;
+        return (true, frame);
+    }
+
     /// <summary>Collects messages up to and including the first of one of <paramref name="types"/>.</summary>
     public async Task<List<GameMessage>> ReceiveUntilAsync(params ushort[] types)
     {
-        using var cts = new CancellationTokenSource(Timeout);
+        var deadline = DateTime.UtcNow + Timeout;
         var seen = new List<GameMessage>();
         while (true)
         {
@@ -251,7 +267,12 @@ internal sealed class FakeClient : IAsyncDisposable
                     return seen;
                 }
             }
-            var frame = await _stream.ReadAsync(cts.Token) ?? throw new EndOfStreamException();
+            var (got, next) = await NextFrameAsync(deadline - DateTime.UtcNow);
+            if (!got)
+            {
+                throw new TimeoutException($"none of {string.Join(", ", types.Select(t => $"0x{t:X3}"))} within {Timeout}");
+            }
+            var frame = next ?? throw new EndOfStreamException();
             if (frame.Header.Type != TinCatMessageType.CustomData)
             {
                 continue;
@@ -273,29 +294,32 @@ internal sealed class FakeClient : IAsyncDisposable
     /// <summary>Collects every game message that arrives within <paramref name="duration"/>.</summary>
     public async Task<List<GameMessage>> ReceiveForAsync(TimeSpan duration)
     {
-        using var cts = new CancellationTokenSource(duration);
-        var seen = new List<GameMessage>();
-        try
+        var deadline = DateTime.UtcNow + duration;
+        var seen = new List<GameMessage>(_pending);
+        _pending.Clear();
+        while (true)
         {
-            while (true)
+            var left = deadline - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero)
             {
-                var frame = await _stream.ReadAsync(cts.Token);
-                if (frame is null)
-                {
-                    Closed = true;
-                    return seen;
-                }
-                if (frame.Header.Type == TinCatMessageType.CustomData &&
-                    CustomData.TryRead(frame.Body, out _, out _, out var data) &&
-                    MessagePacking.TryUnpack(data.Span, out var block, out _))
-                {
-                    seen.AddRange(GameMessage.Split(block));
-                }
+                return seen;
             }
-        }
-        catch (OperationCanceledException)
-        {
-            return seen;
+            var (got, frame) = await NextFrameAsync(left);
+            if (!got)
+            {
+                return seen;
+            }
+            if (frame is null)
+            {
+                Closed = true;
+                return seen;
+            }
+            if (frame.Header.Type == TinCatMessageType.CustomData &&
+                CustomData.TryRead(frame.Body, out _, out _, out var data) &&
+                MessagePacking.TryUnpack(data.Span, out var block, out _))
+            {
+                seen.AddRange(GameMessage.Split(block));
+            }
         }
     }
 

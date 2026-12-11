@@ -28,7 +28,7 @@ public sealed class WorldState
     private readonly List<byte[]> _triggers = [];
 
     // 0x1B2 (0x4CF6B0)
-    private List<byte[]> _named = [];
+    private SortedDictionary<byte[], byte[]> _named = new(NameOrder.Instance);
     private List<byte[]> _baseTriggers = [];
     private readonly SortedDictionary<int, byte[]> _sectorRecords = [];
     private List<byte[]> _deaths = [];
@@ -69,7 +69,8 @@ public sealed class WorldState
     {
         _uploaded.Clear();
         _block1 = _block2 = _factions = null;
-        foreach (var list in new[] { _quests1, _records1C, _variables, _records1E, _named, _baseTriggers, _deaths, _nameRefs,
+        _named.Clear();
+        foreach (var list in new[] { _quests1, _records1C, _variables, _records1E, _baseTriggers, _deaths, _nameRefs,
             _records2F, _spawns, _questEntries, _records3D, _records3E, _mouseOvers3, _records4A, _pools, _mapIcons,
             _records4D, _mouseOvers4, _quests, _records4G, _triggers })
         {
@@ -161,13 +162,14 @@ public sealed class WorldState
 
     private void Read1B2(Reader r, uint[] h)
     {
-        var named = new List<byte[]>();
+        var named = new SortedDictionary<byte[], byte[]>(NameOrder.Instance);
         for (var i = 0u; i < h[0]; i++)
         {
             var start = r.Offset;
             r.Skip(0x80);
             r.List(4);
-            named.Add(r.From(start));
+            var record = r.From(start);
+            named.TryAdd(record[..0x80], record);
         }
         var baseTriggers = r.Records(h[1], 0x80);
         var sectors = new List<(int, byte[])>();
@@ -183,7 +185,10 @@ public sealed class WorldState
         var records2F = r.Records(h[5], 100);
         var spawns = r.Records(h[6], 60);
 
-        Replace(ref _named, named);
+        if (named.Count != 0)
+        {
+            _named = named;
+        }
         Replace(ref _baseTriggers, baseTriggers);
         foreach (var (sector, records) in sectors)
         {
@@ -336,7 +341,7 @@ public sealed class WorldState
         var sectors = _sectorRecords.Where(s => BinaryPrimitives.ReadUInt32LittleEndian(s.Value) != 0).ToList();
         w.Header(_named.Count, _baseTriggers.Count, sectors.Count, _deaths.Count, _nameRefs.Count, _records2F.Count,
             _spawns.Count, RegionKills.TableEntries, 0, 0);
-        w.Records(_named);
+        w.Records([.. _named.Values]);
         w.Records(_baseTriggers);
         foreach (var (sector, records) in sectors)
         {
@@ -476,6 +481,18 @@ public sealed class WorldState
                     }
                     return true;
                 }
+                case 0x1B8 when body.Length >= 0x70:
+                    UpdateQuest(body);
+                    return true;
+                case 0x1BE when body.Length >= 8:
+                    SetQuestAndPool(body);
+                    return true;
+                case 0x1C5 when body.Length >= 44:
+                    ChangeEntries(body);
+                    return true;
+                case 0x1D1 when body.Length >= 4:
+                    AddToNamed(body);
+                    return true;
                 case 0x1B9:
                     // TRIGGER_INSERT_QUEST {u32 ref, quest record} (0x496E70), for an object that exists.
                     _quests.Add(body[4..(4 + QuestLength(body[4..]))].ToArray());
@@ -486,11 +503,11 @@ public sealed class WorldState
                     return true;
                 case 0x1BB:
                     // {u32 index, pool record} (0x497740).
-                    SetAt(_pools, Index(body), body[4..PoolLength(body[4..])], grow: 1);
+                    SetAt(_pools, Index(body), body[4..(4 + PoolLength(body[4..]))], grow: 1, empty: EmptyPool);
                     return true;
                 case 0x1BC:
                     // NW_TRIGGER_UPDATE_QUESTDB {u32 index, quest record} (0x497430: grown by 0x20).
-                    SetAt(_quests, Index(body), body[4..(4 + QuestLength(body[4..]))], grow: 0x20);
+                    SetAt(_quests, Index(body), body[4..(4 + QuestLength(body[4..]))], grow: 0x20, empty: EmptyQuest);
                     return true;
                 case 0x1BD:
                     // {u32 index, 368 bytes} (0x497650).
@@ -795,18 +812,225 @@ public sealed class WorldState
 
     private static int Index(ReadOnlySpan<byte> body) => (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(body), 0x100000);
 
-    /// <summary>Sets a record, growing the list first by <paramref name="grow"/> past the index (new records zeroed).</summary>
-    private static void SetAt(List<byte[]> list, int index, ReadOnlySpan<byte> record, int grow)
+    /// <summary>
+    /// Sets a record, growing the list first by <paramref name="grow"/> past the index with empty records: zeroed, of
+    /// <paramref name="empty"/> bytes for variable-length ones (all counts 0), else of the record's size.
+    /// </summary>
+    private static void SetAt(List<byte[]> list, int index, ReadOnlySpan<byte> record, int grow, int empty = 0)
     {
         if (index >= list.Count)
         {
-            var size = record.Length;
+            var size = empty != 0 ? empty : record.Length;
             while (list.Count < index + grow)
             {
                 list.Add(new byte[size]);
             }
         }
         list[index] = record.ToArray();
+    }
+
+    // An empty quest (24 bytes and two empty lists) and pool (88 bytes and four empty lists) as 0x1B4 carries them.
+    private const int EmptyQuest = 32;
+    private const int EmptyPool = 104;
+
+    // A pool's first list (pool +0x64): its count after the 88 fixed bytes. A quest's last list (quest +0x28): after
+    // 24 bytes and the list of 44-byte entries.
+    private const int PoolListAt = 88;
+
+    private static int QuestLastListAt(byte[] quest) => 28 + 44 * (int)BinaryPrimitives.ReadUInt32LittleEndian(quest.AsSpan(24));
+
+    /// <summary>A record with the u32 list at <paramref name="at"/> replaced by <paramref name="values"/>.</summary>
+    private static byte[] WithList(byte[] record, int at, ReadOnlySpan<uint> values)
+    {
+        var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(record.AsSpan(at));
+        var tail = record.AsSpan(at + 4 + 4 * count);
+        var result = new byte[at + 4 + 4 * values.Length + tail.Length];
+        record.AsSpan(0, at).CopyTo(result);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(at), (uint)values.Length);
+        for (var i = 0; i < values.Length; i++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(at + 4 + 4 * i), values[i]);
+        }
+        tail.CopyTo(result.AsSpan(at + 4 + 4 * values.Length));
+        return result;
+    }
+
+    private static uint[] ListAt(byte[] record, int at)
+    {
+        var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(record.AsSpan(at));
+        var values = new uint[count];
+        for (var i = 0; i < count; i++)
+        {
+            values[i] = BinaryPrimitives.ReadUInt32LittleEndian(record.AsSpan(at + 4 + 4 * i));
+        }
+        return values;
+    }
+
+    /// <summary>
+    /// TRIGGER_UPDATE_QUEST {u32 pool, u32 todo[25], u32 n, u32 quest} (0x44C3C0): each of the first n to-dos gets
+    /// 0x1000000 added to its entry in the pool's first list and, unless quest is -1, goes to the end of the quest's
+    /// last list. The original checks no index.
+    /// </summary>
+    private void UpdateQuest(ReadOnlySpan<byte> body)
+    {
+        var pool = BinaryPrimitives.ReadInt32LittleEndian(body);
+        var count = Math.Min(BinaryPrimitives.ReadInt32LittleEndian(body[0x68..]), 25);
+        var quest = BinaryPrimitives.ReadInt32LittleEndian(body[0x6C..]);
+        if (pool < 0 || count <= 0)
+        {
+            return;
+        }
+        for (var i = 0; i < count; i++)
+        {
+            var todo = BinaryPrimitives.ReadUInt32LittleEndian(body[(4 + 4 * i)..]);
+            if (pool < _pools.Count)
+            {
+                var list = ListAt(_pools[pool], PoolListAt);
+                if (todo < list.Length)
+                {
+                    list[todo] += 0x1000000;
+                    _pools[pool] = WithList(_pools[pool], PoolListAt, list);
+                }
+            }
+            if (quest != -1 && quest >= 0 && quest < _quests.Count)
+            {
+                var at = QuestLastListAt(_quests[quest]);
+                _quests[quest] = WithList(_quests[quest], at, [.. ListAt(_quests[quest], at), todo]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// {u32 index, u32 length, quest record, u32 values[]} (0x497A20): the quest is set (grown to the index), then the
+    /// first list of the pool its byte 1 names becomes the values followed by 0x20 zeros.
+    /// </summary>
+    private void SetQuestAndPool(ReadOnlySpan<byte> body)
+    {
+        var index = Index(body);
+        var length = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(body[4..]), (uint)(body.Length - 8));
+        var record = body[8..(8 + QuestLength(body[8..]))];
+        SetAt(_quests, index, record, grow: 1, empty: EmptyQuest);
+        var pool = record[1];
+        var values = new uint[(body.Length - 8 - length) / 4 + 0x20];
+        for (var i = 0; i < values.Length - 0x20; i++)
+        {
+            values[i] = BinaryPrimitives.ReadUInt32LittleEndian(body[(8 + length + 4 * i)..]);
+        }
+        if (pool < _pools.Count)
+        {
+            _pools[pool] = WithList(_pools[pool], PoolListAt, values);
+        }
+    }
+
+    /// <summary>
+    /// {u32 add, u32 key, u32 other, u8 entry[32]} (0x44BFC0), on the 0x1B1 map of 32-byte entries. Adding puts the
+    /// entry at the end of the key's list and then, if other differs, of other's; a key without a list gets a copy of
+    /// one temporary list that collects the entry each time, so a second new key gets it twice. Otherwise, in both
+    /// lists, each entry whose first 12 bytes are zero (the empty temporary list it is compared with) is replaced by
+    /// the last one, which isn't looked at again, and a list over 65000 entries is emptied.
+    /// </summary>
+    private void ChangeEntries(ReadOnlySpan<byte> body)
+    {
+        var add = BinaryPrimitives.ReadUInt32LittleEndian(body) != 0;
+        var key = BinaryPrimitives.ReadUInt32LittleEndian(body[4..]);
+        var other = BinaryPrimitives.ReadUInt32LittleEndian(body[8..]);
+        var entry = body.Slice(12, 32).ToArray();
+        var temporary = new List<byte[]>();
+        foreach (var k in key == other ? [key] : new[] { key, other })
+        {
+            var entries = new List<byte[]>();
+            var known = _map1F.TryGetValue(k, out var bytes);
+            if (known)
+            {
+                for (var at = 4; at + 32 <= bytes!.Length; at += 32)
+                {
+                    entries.Add(bytes[at..(at + 32)]);
+                }
+            }
+            if (add)
+            {
+                if (known)
+                {
+                    entries.Add(entry);
+                }
+                else
+                {
+                    temporary.Add(entry);
+                    entries = [.. temporary];
+                }
+            }
+            else if (!known)
+            {
+                continue;
+            }
+            else if (entries.Count > 65000)
+            {
+                entries.Clear();
+            }
+            else
+            {
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    if (entries[i].AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+                    {
+                        entries[i] = entries[^1];
+                        entries.RemoveAt(entries.Count - 1);
+                    }
+                }
+            }
+            var result = new byte[4 + 32 * entries.Count];
+            BinaryPrimitives.WriteUInt32LittleEndian(result, (uint)entries.Count);
+            for (var i = 0; i < entries.Count; i++)
+            {
+                entries[i].CopyTo(result, 4 + 32 * i);
+            }
+            _map1F[k] = result;
+        }
+    }
+
+    /// <summary>
+    /// {u32 ref, char name[127]} (0x44C9E0): the ref goes to the end of the name's list in 0x1B2's first section,
+    /// a map ordered by name without case; a new name gets a list of its own.
+    /// </summary>
+    private void AddToNamed(ReadOnlySpan<byte> body)
+    {
+        var reference = BinaryPrimitives.ReadUInt32LittleEndian(body);
+        var name = new byte[0x80];
+        var text = CString(body[4..]);
+        text[..Math.Min(text.Length, 0x7F)].CopyTo(name);
+        if (_named.TryGetValue(name, out var record))
+        {
+            _named[name] = WithList(record, 0x80, [.. ListAt(record, 0x80), reference]);
+            return;
+        }
+        var added = new byte[0x80 + 8];
+        name.CopyTo(added, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(added.AsSpan(0x80), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(added.AsSpan(0x84), reference);
+        _named[name] = added;
+    }
+
+    /// <summary>Orders names as the original's tree does: _stricmp of the C strings (ASCII letters folded to lower).</summary>
+    private sealed class NameOrder : IComparer<byte[]>
+    {
+        public static readonly NameOrder Instance = new();
+
+        public int Compare(byte[]? x, byte[]? y)
+        {
+            var a = CString(x);
+            var b = CString(y);
+            for (var i = 0; ; i++)
+            {
+                int ca = i < a.Length ? Lower(a[i]) : 0;
+                int cb = i < b.Length ? Lower(b[i]) : 0;
+                if (ca != cb || ca == 0)
+                {
+                    return ca - cb;
+                }
+            }
+        }
+
+        private static byte Lower(byte c) => c is >= (byte)'A' and <= (byte)'Z' ? (byte)(c + 0x20) : c;
     }
 
     private static int QuestLength(ReadOnlySpan<byte> data)
