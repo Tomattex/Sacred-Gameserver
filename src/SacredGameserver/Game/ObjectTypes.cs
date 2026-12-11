@@ -16,6 +16,13 @@ public static class ObjectTypes
 
     public static bool IsCreature(uint type) => Creatures.Any(r => type >= r.First && type <= r.Last);
 
+    // The types of class 12 (cObjectFX, the effects) and 27 (cArrow3D); class 34 (cObjectFRZ) has none.
+    private static readonly (uint First, uint Last)[] EffectsAndArrows =
+        [(768, 924), (939, 939), (1004, 1023), (1150, 1181), (3068, 3071), (3074, 3079)];
+
+    /// <summary>Effects and arrows, whose classes read no cObject3D data (their deserializers skip 0x418E30).</summary>
+    public static bool IsEffectOrArrow(uint type) => EffectsAndArrows.Any(r => type >= r.First && type <= r.Last);
+
     /// <summary>The heroes, creatures of kind 1 (0x402120; read from a running original).</summary>
     public static bool IsHero(uint type) => type is >= 1 and <= 9;
 

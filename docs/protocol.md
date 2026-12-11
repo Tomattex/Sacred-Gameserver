@@ -452,7 +452,8 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     (each listed sector replaced), the deaths (68 bytes), 72-, 100- and 60-byte records. The answer lists only
     sectors with records, ascending, sets h7 = 10 and ends with the region kill table's first ten entries
     `{u32 left, u8 index, u8 flag, u16 0}`.
-  - `0x1B3`: a map {u32 key, u32 n, n x u32}, 292-byte quest entries (the answer carries only each one's dword at
+  - `0x1B3`: a map of ref lists {u32 key, u32 n, n x u32 ref} (keys are groups or `0xFFFF0000 | sector`),
+    292-byte quest entries (the answer carries only each one's dword at
     +0x120), pairs {u32, u32}, 88-, 280- and 88-byte records, and {u32 name hash, u32 ref} merged into a map that
     is never cleared (the answer in key order).
   - `0x1B4`: 80-byte records, pools (variable), 24-byte map icons, 8-, 88-byte records, quests (variable), 188-byte
@@ -483,13 +484,21 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     the last one, which isn't looked at again; a list over 65000 entries is emptied.
   - `0x1D1 {u32 ref, char name[127]}` (`0x44C9E0`): the ref goes to the end of the name's list in `0x1B2`'s map by
     name; a new name gets a list of its own.
+  - `0x18F {u32 slot, u32 0, u32 op, u32 key, u32 ref}` (`0x498510`, after routing, only if the second dword is 0),
+    on `0x1B3`'s map of ref lists: op 0 puts the ref at the end of the key's list unless it is there (`0x44DFF0`; a
+    new key gets a list), op 1 takes it out, the last ref taking its place (`0x44E1F0`; a list over 1000 refs is
+    emptied instead; a key whose list empties stays).
+  - A create (`0x16E`, `0x16F`, also an update turned into one) is read into a new object (`0x46D230`); for a
+    cObject3D (`0x418E30`, every class but the effects, 12, and the arrows, 27, whose readers skip it) it sets the
+    name hash in `0x1B3` at the object data's +37 to the data's ref when the hash isn't the data's type
+    (`0x44DAB0`). The data has to carry both headers, `0xFEEDF00D` and, at +41, `0xF00DFACE`.
 
   Lists grown by an index get empty records; the original's are default-constructed objects whose fixed fields hold
   whatever was in memory. Not applied here: `0x1CD {u32 key, u32, u32, ...}` (`0x44C560`), which looks a creature up
-  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it, and what the original adds to
-  `0x1B3`'s first map and name hashes when objects are created. Checked against the
-  original on a recorded session and with crafted messages: `0x1B1` is the same bytes, `0x1B2` but for the stack bytes
-  the original leaves after a new name, `0x1B3` but for those maps, `0x1B4` but for the memory in grown records.
+  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it, and what a destroyed object takes out
+  of the state (`0x44CC00`: its name hash, its ref from its sector's list, ...). Checked against the original on a
+  recorded session and with crafted messages: `0x1B1` and `0x1B3` are the same bytes, `0x1B2` but for the stack
+  bytes the original leaves after a new name, `0x1B4` but for the memory in grown records.
 - Triggers, the table `0x1B1` carries (16 bytes each in memory: u32 id, u16 flags +4, u32 +6 the object its script
   acts on, u16 state +0xA, u32 +0xC):
   - `0x1AE {u32 id, u32 flags, u32 state, char name[]}` puts `{id, flags, 0, state, 0}` at the id, the table grown

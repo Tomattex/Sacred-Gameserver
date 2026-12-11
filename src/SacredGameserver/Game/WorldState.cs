@@ -493,6 +493,10 @@ public sealed class WorldState
                 case 0x1D1 when body.Length >= 4:
                     AddToNamed(body);
                     return true;
+                case 0x18F when body.Length >= 20 && BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) == 0:
+                    ChangeGroup(BinaryPrimitives.ReadUInt32LittleEndian(body[8..]), BinaryPrimitives.ReadUInt32LittleEndian(body[12..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(body[16..]));
+                    return true;
                 case 0x1B9:
                     // TRIGGER_INSERT_QUEST {u32 ref, quest record} (0x496E70), for an object that exists.
                     _quests.Add(body[4..(4 + QuestLength(body[4..]))].ToArray());
@@ -751,6 +755,30 @@ public sealed class WorldState
         index >= 0 && index < _triggers.Count ? (TriggerId(_triggers[index]), State(_triggers[index])) : null;
 
     /// <summary>
+    /// A create (0x16E, 0x16F) read into a cObject3D (0x418E30; not effects and arrows, whose classes skip it) sets the
+    /// name hash at data +37 to the data's ref when the hash isn't the data's type (0x44DAB0). The object data has to
+    /// carry both headers, 0xFEEDF00D and, at +41, 0xF00DFACE.
+    /// </summary>
+    public void RegisterCreate(ushort type, ReadOnlySpan<byte> body)
+    {
+        var at = type == WorldCache.CreatePos ? 24 : 8;
+        if (body.Length < at + 45 || ObjectTypes.IsEffectOrArrow(BinaryPrimitives.ReadUInt32LittleEndian(body[4..])))
+        {
+            return;
+        }
+        var data = body[at..];
+        if (BinaryPrimitives.ReadUInt32LittleEndian(data) != 0xFEEDF00D || BinaryPrimitives.ReadUInt32LittleEndian(data[41..]) != 0xF00DFACE)
+        {
+            return;
+        }
+        var hash = BinaryPrimitives.ReadUInt32LittleEndian(data[37..]);
+        if (hash != BinaryPrimitives.ReadUInt32LittleEndian(data[8..]))
+        {
+            _nameHashes[hash] = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        }
+    }
+
+    /// <summary>
     /// An object with trigger <paramref name="index"/> is used (event 0x21 with no player, 0x418200): with index 0
     /// nothing happens; a held trigger is released, then one with bit 0 is reset and one without set, on bit 0.
     /// </summary>
@@ -986,6 +1014,38 @@ public sealed class WorldState
             }
             _map1F[k] = result;
         }
+    }
+
+    /// <summary>
+    /// {u32 slot, u32 0, u32 op, u32 key, u32 ref} (0x498510), on 0x1B3's first map of ref lists: op 0 puts the ref at
+    /// the end of the key's list unless it is there (0x44DFF0; a new key gets a list), op 1 takes it out, the last
+    /// ref taking its place (0x44E1F0; a list over 1000 refs is emptied instead, an emptied key stays).
+    /// </summary>
+    private void ChangeGroup(uint op, uint key, uint reference)
+    {
+        var known = _map3A.TryGetValue(key, out var record);
+        var refs = known ? [.. ListAt(record!, 0)] : new List<uint>();
+        if (op == 0 && !refs.Contains(reference))
+        {
+            refs.Add(reference);
+        }
+        else if (op == 1 && known)
+        {
+            if (refs.Count > 1000)
+            {
+                refs.Clear();
+            }
+            else if (refs.IndexOf(reference) is var i and >= 0)
+            {
+                refs[i] = refs[^1];
+                refs.RemoveAt(refs.Count - 1);
+            }
+        }
+        else
+        {
+            return;
+        }
+        _map3A[key] = WithList(record ?? new byte[4], 0, [.. refs]);
     }
 
     /// <summary>

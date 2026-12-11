@@ -165,6 +165,44 @@ public class WorldStateTests
     }
 
     [Fact]
+    public void CreatesRegisterNameHashesAndGroupsChange()
+    {
+        var state = Uploaded();
+        // {ref, type, data: 0xFEEDF00D, ref, type, ..., hash at +37, 0xF00DFACE at +41, ...}.
+        byte[] Create(int reference, int type, uint hash)
+        {
+            var body = new byte[8 + 0x80];
+            BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(4), type);
+            var data = body.AsSpan(8);
+            BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
+            BinaryPrimitives.WriteInt32LittleEndian(data[4..], reference);
+            BinaryPrimitives.WriteInt32LittleEndian(data[8..], type);
+            BinaryPrimitives.WriteUInt32LittleEndian(data[37..], hash);
+            BinaryPrimitives.WriteUInt32LittleEndian(data[41..], 0xF00DFACE);
+            return body;
+        }
+        state.RegisterCreate(0x16E, Create(20, 1500, 0xAB));
+        state.RegisterCreate(0x16E, Create(21, 1500, 1500));
+        state.RegisterCreate(0x16E, Create(22, 800, 0xCD));
+        state.RegisterCreate(0x16E, Create(23, 1500, 0x12));
+        state.RegisterCreate(0x16E, Create(24, 1500, 0x12));
+        var answer = state.Write1B3();
+        Assert.Equal(2u, Count(answer, 6));
+        Assert.Equal([0x12, 24, 0xAB, 20], new[] { 0, 4, 8, 12 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(40 + o))));
+
+        state.Apply(0x18F, Body(0, 0, 0, 7, 100));
+        state.Apply(0x18F, Body(0, 0, 0, 7, 101));
+        state.Apply(0x18F, Body(0, 0, 0, 7, 100));
+        state.Apply(0x18F, Body(0, 0, 1, 7, 100));
+        state.Apply(0x18F, Body(0, 1, 0, 7, 102));
+        state.Apply(0x18F, Body(0, 0, 1, 8, 100));
+        answer = state.Write1B3();
+        Assert.Equal(1u, Count(answer, 0));
+        Assert.Equal([7, 1, 101], new[] { 0, 4, 8 }.Select(o => BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(40 + o))));
+    }
+
+    [Fact]
     public void ACutShortUploadChangesNothing()
     {
         var state = new WorldState();
