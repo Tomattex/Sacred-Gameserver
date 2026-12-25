@@ -49,7 +49,8 @@ leaving) are compared message by message against the original `gameserver.exe` (
 [docs/protocol.md](docs/protocol.md)), and so is a recording of a real client loading the world (`--capture`,
 replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. Two real clients (2.28) have played
 in it together: chat, party, walking and portals, a trade, dropping and picking up, leaving and coming back, the
-same creatures and items on both sides. Fighting has not been checked with two clients yet.
+same creatures and items on both sides, killing monsters of their own and of each other, a player killer duel to the
+death and the respawn.
 
 ## Building
 

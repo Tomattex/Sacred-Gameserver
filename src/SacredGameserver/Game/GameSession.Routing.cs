@@ -162,6 +162,7 @@ public sealed partial class GameSession
         [0x179] = new(Route.SectorAndKnown, NeedsObject: true),
         [0x17B] = new(Route.SectorAndKnown),
         [0x17C] = new(Route.SectorAndKnown),
+        [0x17D] = new(Route.SectorAndKnown),
         [0x183] = new(Route.SectorAndKnown),
 
         [0x180] = new(Route.ToSlot),
@@ -189,9 +190,9 @@ public sealed partial class GameSession
         TrackPosition(message.Type, body);
 
         var route = relaying.Route;
-        if (message.Type is 0x15E or 0x160 && first is >= 1 and <= 16)
+        if (message.Type is 0x15E or 0x160 or MessageType.Kill && first is >= 1 and <= 16)
         {
-            // A hero mounting or dismounting: every player in the world (0x4C6B18).
+            // A hero mounting or dismounting (0x4C6B18) or dying (0x4C66F9): every player in the world.
             route = Route.InWorld;
         }
         var reference = relaying.Object switch
@@ -336,15 +337,16 @@ public sealed partial class GameSession
 
     /// <summary>
     /// Movements carry the object's new position {i32 x, i32 y, u32 layer, u32 sector}: 0x161 and 0x163 after a
-    /// dword of flags, 0x162, 0x146, 0x165 and 0x179 right after the ref (0x4969D0, 0x4964A5). Only a creature's copy
-    /// moves; any other object stays where it was created (checked against the original).
+    /// dword of flags, 0x162, 0x146, 0x165, 0x179 and an attack, 0x17C (0x4D33F0), right after the ref (0x4969D0,
+    /// 0x4964A5). Only a creature's copy moves; any other object stays where it was created (checked against the
+    /// original).
     /// </summary>
     private void TrackPosition(ushort type, ReadOnlySpan<byte> body)
     {
         var offset = type switch
         {
             0x161 or 0x163 => 8,
-            0x162 or 0x146 or 0x165 or 0x179 => 4,
+            0x162 or 0x146 or 0x165 or 0x179 or 0x17C => 4,
             _ => 0,
         };
         if (offset == 0 || body.Length < offset + 16)

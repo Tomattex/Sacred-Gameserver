@@ -268,7 +268,13 @@ animates by itself (walking creatures, items in motion). Offsets in the data:
   and clears it in its copy once 10 s have passed (`0x4CBDC1`, internal `0x103`, run with each LAN announcement),
   telling nobody. Real clients send it set all the time and never clear it.
 - `0x11A {u32 ref, u32 type, u32 0xC0DEF00D, ...}` carries the 71 bytes, `0x11B` a hero's sheet, `0x11C {u32 ref, u32
-  quest, u32 flags}` the quest it belongs to at +221 (creature +0x245) and the flags, `0x161` / `0x163` the movement.
+  quest, u32 flags}` the quest it belongs to at +221 (creature +0x245) and the flags, `0x161` / `0x163` the movement,
+  and of the flags at +217 only 0x800 (`0x436E1E`). A `0x161`'s path starts where the server's copy still is.
+- Fights change the server's copy too: `0x17C {u32 creature, i32 x, i32 y, u32 layer, u32 sector, ...}` (an attack)
+  moves it there and ends its path (+404), `0x128 {u32 creature, u32 health}` sets the health (+457) if it is below
+  the maximum (+453), `0x127 {u32 creature, u32 experience}` adds to the experience (+473), `0x17D` sets +105 bit 2
+  and the health to 0. The damage, `0x17A`, changes nothing. An attack also turns the original's copy (+65), not done
+  here.
 
 ### Sectors
 
@@ -356,6 +362,9 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     `0x17A {u32 victim, u32, u32, u32 attacker}` (damage): a creature fighting a hero goes to that hero's player if
     it is 800 or more from its owner's hero and over 100 nearer the fighting one, or if its owner sent nothing for
     10 s (`0x4C62B6`); then the message goes to the players that have the victim.
+    The attacker's client computes the damage. Between two heroes it computes none unless the session is a player
+    killer one and they are in different parties (sacred.exe `0x423580`), nor if either stands on a map tile with
+    bit 2 at +0x1E (`0x4D4DA0`, called at `0x56B229`): the whole start island is safe, a town too.
     `0x17F {u32 creature, u32 flags, {u32 creature, u32 distance}[]}`: the creatures a creature of the sender's sees
     (`0x4CE530`, at most 55). Unless the first is a creature, nothing happens. Each listed creature not the
     sender's goes to it if its owner's hero is gone (the old owner isn't told), or is over 3000 from that hero and
@@ -381,11 +390,12 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 - `0x00D` / `0x00E`: host change, see above.
 - `0x035`, `0x036`: forwarded to the player whose lobby id is the first dword.
 - `0x150 {u32 reason}`: a player left (origin: that player).
-- `0x17D {u32 ref, u32, u32 area}` from a client: a creature was killed (`0x4C647E`). If the server doesn't have
-  the object, or it isn't a creature (type class 3, see Object types) or is destroyed, nothing happens. Otherwise
-  the server marks its copy dead (state 9; a second `0x17D` counts again); if the area is not 0 and the ref above
-  16, it counts the kill for the area's region and sends `0x17E {u32 monsters left, u32 region}` to every player
-  in the world, the killer included. Then the kill counts in the hunt list, below.
+- `0x17D {u32 ref, u32 killer, u32 area}` from a client: a creature was killed (`0x4C647E`). If the server has the
+  object, it is a creature (type class 3, see Object types) and not destroyed, the server marks its copy dead (state
+  9; a second `0x17D` counts again); if the area is not 0 and the ref above 16, it counts the kill for the area's
+  region and sends `0x17E {u32 monsters left, u32 region}` to every player in the world, the killer included. Then
+  the kill counts in the hunt list, below. In any case the message goes on: a hero's (ref up to 16) to the players
+  in the world, a creature's with mode 8. The owner's next `0x11B`, with no health, may take 2 s.
 
   The region table (`0x632D48`, 32 entries of 64 bytes: u8 areas[16], char name[32], u32 count, u8 flag, u32
   left, u32 index) is filled by the start script (`initRegionKill`, `0x4775E0`). Read from a running original, the
@@ -599,7 +609,7 @@ only players in the world. "Inside a sector" means having it loaded (`0x148`). T
 mode 6 with an unknown object reaches nobody.
 
 Only creatures move: `0x161` / `0x163` `{u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}` and
-`0x162`, `0x146`, `0x165`, `0x179` `{u32 ref, i32 x, i32 y, u32 layer, u32 sector, ...}` set the position of a
+`0x162`, `0x146`, `0x165`, `0x179`, `0x17C` `{u32 ref, i32 x, i32 y, u32 layer, u32 sector, ...}` set the position of a
 creature's copy, even without the data stream that follows; any other object stays where it was created (checked
 against the original). A hero's `0x161`..`0x163` mark its player as moved (player +0x79); once a second
 (`0x4DC478`, internal `0x104` at `0x4CBEB1`) each marked hero goes as `0x169` with origin 0 to the players in the
@@ -616,7 +626,7 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 5 | `0x128`, `0x145` |
 | 6 | `0x114`, `0x127`, `0x12E`, `0x173`, `0x175`, `0x177` (its second dword), `0x17A`, `0x1A6`, `0x1A9` |
 | 7, the sender's hero | `0x14C` (a loop over the slots, `0x4C70D7`) |
-| 8 | `0x141` (on the sender's hero), `0x113`, `0x119`, `0x11C`..`0x121`, `0x126`, `0x12F`, `0x13C`, `0x140`, `0x146`, `0x147`, `0x15E` / `0x160` of a creature, `0x161`..`0x165`, `0x170`, `0x174`, `0x178`, `0x179`, `0x17B`, `0x17C`, `0x183` |
+| 8 | `0x141` (on the sender's hero), `0x113`, `0x119`, `0x11C`..`0x121`, `0x126`, `0x12F`, `0x13C`, `0x140`, `0x146`, `0x147`, `0x15E` / `0x160` of a creature, `0x161`..`0x165`, `0x170`, `0x174`, `0x178`, `0x179`, `0x17B`, `0x17C`, `0x17D` of a creature, `0x183` |
 | the slot in the first dword, the sender too | `0x180`; `0x18E`..`0x195`, where 0 means mode 2 |
 | 2 | every other type the original handles |
 

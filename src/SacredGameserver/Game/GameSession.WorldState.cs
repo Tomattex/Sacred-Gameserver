@@ -77,18 +77,24 @@ public sealed partial class GameSession
     /// 0x17D {u32 ref, u32, u32 area}: a creature was killed (0x4C647E). If the server has it, it is a creature and
     /// not destroyed, the kill counts for the area's region and every player in the world, the killer included,
     /// gets 0x17E {u32 monsters left, u32 region}; then the kill counts in the quest list of creatures to hunt.
-    /// The original also marks its copy of the creature dead.
+    /// In any case the message goes on: a hero's death to the players in the world (0x4C66F9), a creature's to those
+    /// around it (0x4C6702). Without it they would see it alive until its owner's next update.
     /// </summary>
     private void OnKill(Player player, GameMessage message)
     {
         var body = message.Body;
         var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
         var area = BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
-        if (_world.TypeOf(reference) is not { } type || !ObjectTypes.IsCreature(type) ||
-            (_world.FlagsAndSector(reference).Flags & WorldCache.Destroyed) != 0)
+        if (_world.TypeOf(reference) is { } type && IsLiveCreature(reference))
         {
-            return;
+            _world.MarkDead(reference);
+            CountKill(player, message, reference, type, area);
         }
+        PassOn(player, message);
+    }
+
+    private void CountKill(Player player, GameMessage message, int reference, uint type, int area)
+    {
         if (area != 0 && reference > 16)
         {
             var (left, region) = _regionKills.Kill(area);

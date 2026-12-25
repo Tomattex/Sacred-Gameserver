@@ -236,6 +236,36 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task DeathsReachTheOtherPlayers()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var near = await EnterAsync(server, 2, 100);
+        await using var far = await EnterAsync(server, 3, 300);
+        await HeroAsync(host, 1);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x20, 50, 100), 1, 1));
+        await near.ReceiveUntilAsync(WorldCache.CreatePos);
+        static byte[] Kill(int victim, int killer, int area) =>
+            [.. BitConverter.GetBytes(victim), .. BitConverter.GetBytes(killer), .. BitConverter.GetBytes(area)];
+
+        // A creature's: those around it. The kill counter goes to everyone.
+        await host.SendAsync(GameMessage.Create(MessageType.Kill, Kill(0x20, 2, 1), 1, 1));
+        var death = (await near.ReceiveUntilAsync(MessageType.Kill)).Last();
+        Assert.Equal(1, death.Origin);
+        Assert.Equal(Kill(0x20, 2, 1), death.Body);
+        await far.ReceiveUntilAsync(MessageType.RegionKills);
+
+        // One of something that doesn't exist: nobody. A hero's: everyone in the world.
+        await host.SendAsync(GameMessage.Create(MessageType.Kill, Kill(0x999, 2, 1), 1, 1));
+        await host.SendAsync(GameMessage.Create(MessageType.Kill, Kill(1, 2, 51), 1, 1));
+        foreach (var client in new[] { near, far })
+        {
+            var heard = await client.ReceiveUntilAsync(MessageType.Kill);
+            Assert.Equal(Kill(1, 2, 51), Assert.Single(heard, m => m.Type == MessageType.Kill).Body);
+        }
+    }
+
+    [Fact]
     public async Task OnlyTheOwnerDestroysAndAWornItemCostsTheWearer()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());

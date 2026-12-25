@@ -38,6 +38,7 @@ public sealed class WorldCache
     // class's own part, a creature's equipment, its changing fields (+0x1F0..; what 0x11A carries) with its flags
     // (+0x200), quest (+0x245) and master (+0x251), its movement (+0x2ED) and a hero's sheet.
     private const int DataFlags = 12;
+    private const int DataPosition = 18;
     private const int DataTrigger = 31;
     private const int DataOwner = 36;
     private const int Data3D = 41;
@@ -51,6 +52,11 @@ public sealed class WorldCache
     private const int DataMaster = 233;
     private const int DataMovement = 272;
     private const int DataSheet = 445;
+
+    // In the sheet: the most health (object +0x4D4) and the health (+0x4D8), and a hero's experience.
+    private const int DataMaxHealth = DataSheet + 8;
+    private const int DataHealth = DataSheet + 12;
+    private const int DataExperience = DataSheet + 28;
     private const int CreatureFieldsSize = 71;
     private const int MovementSize = 0xAD;
     private const int ItemRecordSize = 130;
@@ -71,8 +77,12 @@ public sealed class WorldCache
     private const uint InSlot = 0x400;
     private const uint Worn = 0x1000;
 
-    // Creature +0x200.
+    // Creature +0x200: a hero that just entered the world; the only flag a movement changes.
     private const uint Protected = 0x80000;
+    private const uint MovementFlag = 0x800;
+
+    // In the movement: the points of the path, two dwords each, and how many there are (+0x371).
+    private const int PathCount = 0x84;
 
     private readonly Dictionary<int, Entry> _objects = [];
 
@@ -234,17 +244,26 @@ public sealed class WorldCache
     }
 
     /// <summary>
-    /// 0x161 (a path), 0x163 (the whole movement block): how a creature moves (+0x1F8, +0x200, +0x2ED), after
-    /// {u32 ref, u32, i32 x, i32 y, u32 layer, u32 sector, u32}.
+    /// 0x161 (a path), 0x163 (the whole movement block): how a creature moves (+0x1F8, +0x200 bit 0x800, +0x2ED), after
+    /// {u32 ref, u32, i32 x, i32 y, u32 layer, u32 sector, u32} (0x436E1E, 0x436F86). An attack, 0x17C, ends its path.
     /// </summary>
     public void SetMovement(ushort type, ReadOnlySpan<byte> body)
     {
-        if (body.Length < 36 || !_objects.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(body), out var e) ||
+        if (!_objects.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(body), out var e) ||
             DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d))
         {
             return;
         }
         var movement = d.Slice(DataMovement, MovementSize);
+        if (type == 0x17C)
+        {
+            movement.Slice(PathCount, 4).Clear();
+            return;
+        }
+        if (body.Length < 36)
+        {
+            return;
+        }
         if (type == 0x163 && body.Length >= 36 + MovementSize)
         {
             body.Slice(36, MovementSize).CopyTo(movement);
@@ -254,13 +273,20 @@ public sealed class WorldCache
         {
             body.Slice(36, 8).CopyTo(movement[0x80..]);
             body.Slice(44, 8 * points).CopyTo(movement);
+            if (points > 0)
+            {
+                // The path starts where the copy still is.
+                d.Slice(DataPosition, 8).CopyTo(movement);
+            }
         }
         else
         {
             return;
         }
         body.Slice(28, 4).CopyTo(d[(DataCreatureFields + 8)..]);
-        body.Slice(32, 4).CopyTo(d[DataCreatureFlags..]);
+        var flags = d[DataCreatureFlags..];
+        BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) & ~MovementFlag |
+            BinaryPrimitives.ReadUInt32LittleEndian(body[32..]) & MovementFlag);
     }
 
     /// <summary>Clears a creature's flag 0x80000 (+0x200), the protection of a hero that just entered the world.</summary>
@@ -272,6 +298,42 @@ public sealed class WorldCache
             BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) & ~Protected);
         }
     }
+
+    /// <summary>A creature was killed: +0xB0 bit 2, no health left.</summary>
+    public void MarkDead(int reference)
+    {
+        if (SheetOwner(reference) is { IsEmpty: false } d)
+        {
+            d[Data3DState] |= 2;
+            BinaryPrimitives.WriteInt32LittleEndian(d[DataHealth..], 0);
+        }
+    }
+
+    /// <summary>0x128 {u32 creature, u32 health}: ignored unless it is below the most the creature has (0x4C5AE3).</summary>
+    public void SetHealth(int reference, uint health)
+    {
+        if (SheetOwner(reference) is { IsEmpty: false } d && health < BinaryPrimitives.ReadUInt32LittleEndian(d[DataMaxHealth..]))
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(d[DataHealth..], health);
+        }
+    }
+
+    /// <summary>0x127 {u32 creature, u32 experience}: what it gains.</summary>
+    public void AddExperience(int reference, uint amount)
+    {
+        if (SheetOwner(reference) is { IsEmpty: false } d)
+        {
+            var total = d[DataExperience..];
+            BinaryPrimitives.WriteUInt32LittleEndian(total, BinaryPrimitives.ReadUInt32LittleEndian(total) + amount);
+        }
+    }
+
+    /// <summary>The data of a creature with a sheet, else nothing.</summary>
+    private Span<byte> SheetOwner(int reference) =>
+        _objects.TryGetValue(reference, out var e) && DataHeader(e) is { IsEmpty: false } d && IsCreatureData(d) &&
+        d.Length >= DataExperience + 4 && BinaryPrimitives.ReadUInt32LittleEndian(d[DataSheet..]) == HeroMagic
+            ? d
+            : default;
 
     /// <summary>
     /// The object's data as the original writes it for a player: the client's, but for the flags the server keeps

@@ -216,6 +216,12 @@ public sealed partial class GameSession
             case TradeMessage:
                 OnTrade(player, body);
                 return;
+            case 0x127 when body.Length >= 8 && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)):
+                _world.AddExperience(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[4..]));
+                break;
+            case 0x128 when body.Length >= 8 && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)):
+                _world.SetHealth(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[4..]));
+                break;
             case 0x17A:
                 OnFightDamage(player, message);
                 return;

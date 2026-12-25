@@ -86,15 +86,56 @@ public class WorldCacheTests
         Assert.Equal(0x400000u, BinaryPrimitives.ReadUInt32LittleEndian(world.PlainBody(301).AsSpan(8 + 12)));
     }
 
-    [Fact]
-    public void PartialUpdatesChangeTheCreaturesCopy()
+    private static byte[] CreatureData(int reference)
     {
         var data = new byte[533];
         BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
-        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), 400);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), reference);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), 261);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(41), 0xF00DFACE);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(121), 0xC0DEF00D);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(445), 0xDEADBEEF);
+        return data;
+    }
+
+    [Fact]
+    public void FightsChangeTheCreaturesCopy()
+    {
+        var data = CreatureData(400);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(18), 1000);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(22), 2000);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(453), 100);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(457), 100);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(473), 10);
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, [.. BitConverter.GetBytes(400), .. BitConverter.GetBytes(261), .. data]);
+        int At(int offset) => BinaryPrimitives.ReadInt32LittleEndian(world.PlainBody(400).AsSpan(8 + offset));
+
+        world.SetHealth(400, 60);
+        world.SetHealth(400, 100);
+        world.AddExperience(400, 5);
+        Assert.Equal([60, 15], [At(457), At(473)]);
+
+        // Of a path's flags only 0x800 counts, and it starts where the copy was; an attack ends it.
+        var path = new byte[44 + 16];
+        BinaryPrimitives.WriteInt32LittleEndian(path, 400);
+        BinaryPrimitives.WriteInt32LittleEndian(path.AsSpan(32), 0x80800);
+        BinaryPrimitives.WriteInt32LittleEndian(path.AsSpan(40), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(path.AsSpan(44), 1010);
+        BinaryPrimitives.WriteInt32LittleEndian(path.AsSpan(52), 3000);
+        world.SetMovement(0x161, path);
+        Assert.Equal([0x800, 1000, 2000, 3000, 2], [At(217), At(272), At(276), At(280), At(404)]);
+        world.SetMovement(0x17C, path.AsSpan(0, 32));
+        Assert.Equal(0, At(404));
+
+        world.MarkDead(400);
+        Assert.Equal([2, 0], [At(105) & 2, At(457)]);
+    }
+
+    [Fact]
+    public void PartialUpdatesChangeTheCreaturesCopy()
+    {
+        var data = CreatureData(400);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(125 + 4), 77);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(523), 9);
         var world = new WorldCache();
