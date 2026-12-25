@@ -40,8 +40,6 @@ Not yet:
 
 - What the original simulates by itself: its copies of walking creatures and moving items advance between messages
 - Part of the world state: the quest manager's 0x1CD
-- Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
-  client's own savegames, not yet in a game
 - CheckItem: the original recomputes placed and traded items from their definitions
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
@@ -51,7 +49,8 @@ replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. T
 in it together: chat, party, walking and portals, a trade, dropping and picking up, leaving and coming back, the
 same creatures and items on both sides, killing monsters of their own and of each other, a player killer duel to the
 death and the respawn. In a campaign: the story and its quests for both, progress made by either, saving, loading
-and coming back.
+and coming back. In Closed Net, on a local copy of the Kryotek lobby: characters loaded and stored back with their
+experience, gold, items and horse, also after a cut connection, a death and stopping the server.
 
 ## Building
 
