@@ -46,6 +46,7 @@ public sealed partial class GameSession
     private readonly TinCatServer _net;
     private readonly DataChecksums _checksums;
     private readonly LevelBrackets _brackets;
+    private readonly ItemCheck? _itemCheck;
     private readonly Player?[] _slots = new Player?[17];
     private readonly Dictionary<uint, Player> _byConnection = [];
     private ObjectRefs _refs = new();
@@ -61,6 +62,10 @@ public sealed partial class GameSession
         _net = net;
         _checksums = checksums;
         _brackets = LevelBrackets.Load(options.GameDirectory);
+        if (options.ItemCheck != ItemCheckMode.Off && !options.Insecure && options.GameDirectory is { } game && ItemData.Load(game) is { } items)
+        {
+            _itemCheck = new ItemCheck(items);
+        }
         _versionCheck = ProtocolVersion.Check(options.GameVersion);
         Password = options.Password;
     }

@@ -40,7 +40,6 @@ Not yet:
 
 - What the original simulates by itself: its copies of walking creatures and moving items advance between messages
 - Part of the world state: the quest manager's 0x1CD
-- CheckItem: the original recomputes placed and traded items from their definitions
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
@@ -102,6 +101,11 @@ the first player to join sets it, so the server doesn't need the game installed.
 
 Heroes must match the level bracket of the session's difficulty (`Bin\Balance.bin` from `--game-dir`, or the
 game's own 20/60/100/140/180), and the original's cheat checks apply; `--insecure` turns both off.
+
+Items: with `--game-dir` the server works out from the game's item files what an item put into a bag or traded can
+be. `--item-check=log` (default) writes the ones that can't be to the log, `repair` does what the original does:
+values that are off are corrected, also in the player's game, and items that can't exist are refused. `off` skips it.
+It needs `Pak\Weapon.pak`, `Items.pak`, `Items03.pak`, `Bin\wpmod.bin` and `Balance.bin`.
 
 The console accepts `status`, `kick <slot>`, `say <text>`, `save` (Closed Net characters) and `quit`; with
 `--control=<path>` a running server takes the same commands from `sacred-gameserver ctl --control=<path> <command>`.

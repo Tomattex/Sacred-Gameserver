@@ -198,8 +198,8 @@ public sealed partial class GameSession
 
     /// <summary>
     /// Both accepted (0x4C8CBE): each gets 0x198 {u32 other, 0x2F, u32 gold received, u32 gold given, the other's
-    /// trade grid, u32 0}. With nothing offered on either side the trade just closes. The original also runs
-    /// CheckItem on the last accepter's items and ends the trade quietly over a cheated one.
+    /// trade grid, u32 0}. With nothing offered on either side the trade just closes. The last accepter's items are
+    /// checked first; the trade ends without a word over one that can't exist.
     /// </summary>
     private void FinishTrade(Player last, Player first)
     {
@@ -208,7 +208,7 @@ public sealed partial class GameSession
             SendTradeStep(last, first.Slot, TradeClosed);
             SendTradeStep(first, last.Slot, TradeClosed);
         }
-        else
+        else if (last.Trade.Items.All(item => item == 0 || CheckItem(last, item)))
         {
             foreach (var (to, from) in new[] { (last, first), (first, last) })
             {

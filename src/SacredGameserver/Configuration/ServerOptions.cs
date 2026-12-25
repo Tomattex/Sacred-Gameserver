@@ -35,6 +35,18 @@ public enum DataCheckMode
     Off,
 }
 
+/// <summary>What the server does about items that can't be what they say (needs <see cref="ServerOptions.GameDirectory"/>).</summary>
+public enum ItemCheckMode
+{
+    Off,
+
+    /// <summary>Write them to the log.</summary>
+    Log,
+
+    /// <summary>As the original: correct what can be, refuse the rest.</summary>
+    Repair,
+}
+
 public sealed class ServerOptions
 {
     public string SessionName { get; set; } = "Sacred Gameserver";
@@ -80,9 +92,11 @@ public sealed class ServerOptions
     /// <summary>Player info shown in the session (NETWORK_PLAYERDATA): 0 none, 1 standard, 2 extended.</summary>
     public int PlayerData { get; set; } = 1;
 
-    /// <summary>The Sacred installation, for the data-file checksums. Optional.</summary>
+    /// <summary>The Sacred installation, for the data-file checksums and the item check. Optional.</summary>
     public string? GameDirectory { get; set; }
     public DataCheckMode DataCheck { get; set; } = DataCheckMode.FirstPlayer;
+
+    public ItemCheckMode ItemCheck { get; set; } = ItemCheckMode.Log;
 
     /// <summary>Skip the cheat checks: players may join with any hero and send any item data.</summary>
     public bool Insecure { get; set; }
@@ -154,6 +168,10 @@ public sealed class ServerOptions
         if (DataCheck == DataCheckMode.GameFiles && string.IsNullOrWhiteSpace(GameDirectory))
         {
             yield return "data check 'files' needs a game directory";
+        }
+        if (ItemCheck == ItemCheckMode.Repair && string.IsNullOrWhiteSpace(GameDirectory))
+        {
+            yield return "item check 'repair' needs a game directory";
         }
         if (SessionName.Length is 0 or > 79)
         {

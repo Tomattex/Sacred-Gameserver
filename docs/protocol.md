@@ -476,8 +476,8 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     `0x2D`; passed on. Gold: an acceptance of P is withdrawn (S gets `0x2A`); passed on.
   - `0x28` accept the offers, S trading: S is 2, gets `0x29`; passed on. Both 2: the trade ends. With nothing offered
     each gets `0x31`; else each gets `{other, 0x2F, u32 gold received, u32 gold given, the other's grid, u32 0}`
-    (0x1C0 bytes). Before that the original runs CheckItem on the last accepter's items (repaired ones go out as
-    `0x16A`, a cheated one ends the trade without a word).
+    (0x1C0 bytes). Before that the last accepter's items are checked (see Items; one that can't exist ends the
+    trade without a word).
   - `0x2A` withdraw the acceptance, S at 2: S trading, gets `0x2B`; passed on.
   - `0x2E` recheck S's inventory, S at 2..4: S gets `0x2D` / `0x29` / `0x2B` by its state (4, 2, 3), P `0x2C` /
     `0x28` / `0x2A`.
@@ -487,8 +487,7 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
   afterwards: the giving client has the server send each item to the partner (`0x19C`), the receiving one asks for
   it (`0x172`) and places it (`0x13F`); gold travels in the hero's own update. Whether P's inventory takes the items
   (`0x45C010`): each in turn is put into the first free place of P's main grid, column by column, on a copy; one that
-  finds none ends it. Every item that found a place ends up ethereal and in no inventory. This server runs no
-  CheckItem.
+  finds none ends it. Every item that found a place ends up ethereal and in no inventory.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
   up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, `0x4D0410`, `0x4D0AE0`). The server takes any client's, each
   time, into its own state and passes nothing on. A client entering the world asks for the state with `0x1B5`
@@ -611,8 +610,19 @@ The original has no switch for them; this server skips them with `--insecure`.
   Kicked (`0x4D6AC0`): the player is sent `0x157 {u32 reason}` and its connection is closed (the original closes
   it before the `0x157` goes out), the others get `0x150 {reason}`; the message goes no further.
 - Destroying an item a hero wears kicks the hero's player with reason 14 (`0x4C4D86`, see Objects).
-- Not implemented here: items set with `0x13F` and traded are recomputed from their definition (CheckItem
-  `0x40F840`), and changed ones repaired or made ethereal.
+- Items: one set with `0x13F` and the last accepter's in a trade go through CheckItem (`0x40F840`). It takes the
+  upgrades' points off the item (each checked as an item of its own), then compares it with its type's template
+  brought to its level and quality (`0x41CA40`). What has nothing more than that passes. Otherwise attack and defence
+  have a limit by its strength, the bonuses by level and quality (`0x411E20`; a first bonus its type can't have is
+  rolled anew, `0x4281F0`), and a unique item or set part must have its template's values. A changed item goes to
+  every player that has it as `0x16A` (a `0x169` with another number), origin 0. One of an unknown type, with an
+  upgrade that isn't one or stronger than level 255 allows is deleted on the server, and nobody is told.
+
+  The data: `Pak\Weapon.pak` (256 bytes, then 258 per type: base type at +0x24, a 130-byte item record at +0x80,
+  whose level the server works out when loading, `0x426D80`), the type classes in `Pak\Items.pak` (rows of 0x80
+  bytes from 0x60100, class at +0x2E; what is missing there is in `Items03.pak`), what types can have in
+  `Bin\wpmod.bin` (u32 n; per entry 0xD4 bytes, u32 m, m kinds of first bonus of 24 bytes) and the limits per
+  bonus code in `Bin\Balance.bin`.
 
 ### Broadcast modes
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using SacredGameserver.Configuration;
 using SacredGameserver.Logging;
 using SacredGameserver.Protocol.Game;
 
@@ -18,6 +19,7 @@ public sealed partial class GameSession
 
     private const ushort SetItem = 0x13F;
     private const ushort DeleteItem = 0x13E;
+    private const ushort ItemCorrected = 0x16A;
 
     /// <summary>What <see cref="Distance"/> gives for objects that are missing or far apart.</summary>
     private const int FarAway = 32000;
@@ -171,7 +173,7 @@ public sealed partial class GameSession
 
     /// <summary>
     /// 0x13F / 0x13E {u32 item, u32 cell, u32 inventory}: an item is put into / taken out of an inventory (0x4D37F0,
-    /// 0x4D3740). Not passed on; the original also runs CheckItem on an item put in.
+    /// 0x4D3740). Not passed on. An item put in is checked first.
     /// </summary>
     private void OnInventoryItem(Player player, GameMessage message)
     {
@@ -189,6 +191,10 @@ public sealed partial class GameSession
             if (inventory is null || !IsLiveObject(item) || !ObjectTypes.IsInventoryItem(_world.TypeOf(item) ?? 0))
             {
                 Log.Debug($"{player}: NW_ITEM_SETITEM of #{item} into inventory #{id} ignored");
+            }
+            else if (!CheckItem(player, item))
+            {
+                return;
             }
             else if (inventory.Place(cell, item, _world.TypeOf(item)!.Value))
             {
@@ -208,6 +214,49 @@ public sealed partial class GameSession
         {
             _world.SetHolder(removed, 0);
         }
+    }
+
+    /// <summary>
+    /// Whether an item may stay (0x4D386E, 0x4C8E66). One whose values are off is corrected and goes out to every
+    /// player that has it as 0x16A; one that can't exist is gone from the server, which nobody is told.
+    /// </summary>
+    private bool CheckItem(Player player, int item)
+    {
+        var records = _world.ItemRecords(item);
+        if (_itemCheck is null || records.IsEmpty)
+        {
+            return true;
+        }
+        const int size = ItemData.RecordSize;
+        var repair = _options.ItemCheck == ItemCheckMode.Repair;
+        Span<byte> copy = records.ToArray();
+        var result = _itemCheck.Check(copy[^size..], copy[..^size], repair: false);
+        if (result.Cheated)
+        {
+            Log.Warning($"{player}: item #{item} (type {_world.TypeOf(item)}) can't exist{(repair ? ", refused" : "")}");
+            if (repair)
+            {
+                _world.Remove(item);
+            }
+            return !repair;
+        }
+        if (result.Changed)
+        {
+            Log.Info($"{player}: item #{item} (type {_world.TypeOf(item)}) has values it can't have{(repair ? ", corrected" : "")}");
+            _itemCheck.Check(copy[^size..], copy[..^size], repair: true);
+        }
+        if (repair)
+        {
+            copy.CopyTo(records);
+            if (result.Changed)
+            {
+                foreach (var p in Players.Where(p => p.IsReady && _world.Knows(item, p.Slot)))
+                {
+                    Send(p, ItemCorrected, _world.PositionBody(item)!);
+                }
+            }
+        }
+        return true;
     }
 
     /// <summary>An item placed in an inventory (0x4594B0) is held by it, ethereal and nowhere.</summary>

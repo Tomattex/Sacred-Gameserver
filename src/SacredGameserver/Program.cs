@@ -133,8 +133,9 @@ internal static partial class Program
               --closed-net               characters from the lobby (Closed Net)
               --client-version=<2.28>    game version players must have
               --character-backups=<dir>  copies of Closed Net characters, '' for none
-              --game-dir=<path>          Sacred folder, for --data-check=files
+              --game-dir=<path>          Sacred folder, for --data-check=files and --item-check
               --data-check=<files|first-player|off>
+              --item-check=<off|log|repair>  items that can't exist: log them or correct them (log)
               --insecure                 turn off the cheat checks
               --log-file=<path>          '' to log to the console only
               --log-level=<trace|debug|info|warning|error>

@@ -565,6 +565,19 @@ public sealed class WorldCache
         }
     }
 
+    /// <summary>An item's records, its upgrades' first and its own last (<see cref="ItemData.RecordSize"/> each); empty for anything else.</summary>
+    public Span<byte> ItemRecords(int reference)
+    {
+        const int records = DataClass + 6;
+        if (!_objects.TryGetValue(reference, out var e) || DataHeader(e) is not { IsEmpty: false } d || d.Length < records ||
+            BinaryPrimitives.ReadUInt32LittleEndian(d[DataClass..]) != ItemMagic)
+        {
+            return [];
+        }
+        var size = (BinaryPrimitives.ReadUInt16LittleEndian(d[(DataClass + 4)..]) + 1) * ItemData.RecordSize;
+        return d.Length >= records + size ? d.Slice(records, size) : [];
+    }
+
     /// <summary>
     /// 0x146: an item has landed (0x4969D0, 0x46D760), turned by <paramref name="degrees"/>: the direction on the
     /// screen, taken through the game's projection (0x418415, 0x478270). A carried one gets the position too.

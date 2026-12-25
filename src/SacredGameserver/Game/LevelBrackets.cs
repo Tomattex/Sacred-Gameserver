@@ -28,7 +28,7 @@ public sealed class LevelBrackets
         {
             return Vanilla;
         }
-        var path = Path.Combine(gameDirectory, "Bin", "Balance.bin");
+        var path = GameFiles.Find(gameDirectory, "Bin/Balance.bin") ?? Path.Combine(gameDirectory, "Bin", "Balance.bin");
         try
         {
             var data = File.ReadAllBytes(path);

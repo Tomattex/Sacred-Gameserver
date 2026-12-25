@@ -11,7 +11,7 @@ public class RoutingTests
     private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(300);
 
     /// <summary>Joins, enters the world (the first player as host) and loads <paramref name="sector"/>.</summary>
-    private static async Task<FakeClient> EnterAsync(TestServer server, int slot, int sector)
+    internal static async Task<FakeClient> EnterAsync(TestServer server, int slot, int sector)
     {
         var client = await JoinAsync(server, $"Player{slot}");
         if (slot == 1)

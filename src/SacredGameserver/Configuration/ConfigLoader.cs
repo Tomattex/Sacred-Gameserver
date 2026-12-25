@@ -178,6 +178,15 @@ public static class ConfigLoader
             case "game-dir":
                 o.GameDirectory = value.Length == 0 ? null : value;
                 break;
+            case "item-check":
+                o.ItemCheck = value.ToLowerInvariant() switch
+                {
+                    "off" => ItemCheckMode.Off,
+                    "log" => ItemCheckMode.Log,
+                    "repair" => ItemCheckMode.Repair,
+                    _ => throw new ConfigException($"{key}: expected off, log or repair"),
+                };
+                break;
             case "data-check":
                 o.DataCheck = value.ToLowerInvariant() switch
                 {

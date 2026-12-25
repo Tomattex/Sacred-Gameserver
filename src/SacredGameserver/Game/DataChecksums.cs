@@ -40,9 +40,7 @@ public sealed class DataChecksums
             byte[]? content = null;
             if (file.Path is not null)
             {
-                var path = Path.Combine(gameDirectory, file.Path.Replace('\\', Path.DirectorySeparatorChar));
-                path = ResolveCase(path) ?? path;
-                content = File.Exists(path) ? File.ReadAllBytes(path) : null;
+                content = GameFiles.Find(gameDirectory, file.Path) is { } path ? File.ReadAllBytes(path) : null;
             }
             _reference[file] = FirstContact.ChecksumOf(file, content)
                 ?? throw new FileNotFoundException($"game file {file.Path} not found in {gameDirectory}");
@@ -83,39 +81,5 @@ public sealed class DataChecksums
         {
             _reference.TryAdd(file, contact.Checksum(file));
         }
-    }
-
-    /// <summary>Finds a file on a case-sensitive file system the way Windows would.</summary>
-    private static string? ResolveCase(string path)
-    {
-        if (File.Exists(path))
-        {
-            return path;
-        }
-        var dir = Path.GetDirectoryName(path);
-        if (dir is null)
-        {
-            return null;
-        }
-        dir = Directory.Exists(dir) ? dir : ResolveCaseDirectory(dir);
-        if (dir is null)
-        {
-            return null;
-        }
-        var name = Path.GetFileName(path);
-        return Directory.EnumerateFiles(dir).FirstOrDefault(f =>
-            string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static string? ResolveCaseDirectory(string dir)
-    {
-        var parent = Path.GetDirectoryName(dir);
-        if (parent is null || !Directory.Exists(parent))
-        {
-            return null;
-        }
-        var name = Path.GetFileName(dir);
-        return Directory.EnumerateDirectories(parent).FirstOrDefault(d =>
-            string.Equals(Path.GetFileName(d), name, StringComparison.OrdinalIgnoreCase));
     }
 }
