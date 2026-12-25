@@ -276,6 +276,7 @@ public sealed partial class GameSession
 
     private bool _closingRoom;
 
+    /// <summary>Throws out everyone; the caller starts the session over.</summary>
     private void CloseRoom()
     {
         _closingRoom = true;
@@ -284,7 +285,6 @@ public sealed partial class GameSession
             KickWithReason(p, HostLeftReason);
         }
         _closingRoom = false;
-        ResetWorld();
     }
 
     private static string ReadUtf16(ReadOnlySpan<byte> data)

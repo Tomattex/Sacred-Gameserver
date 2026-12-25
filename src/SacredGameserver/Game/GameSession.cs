@@ -407,6 +407,7 @@ public sealed partial class GameSession
             // disconnect. The original leaves the others waiting until someone takes the slot; thrown out, one of
             // them can.
             CloseRoom();
+            ResetWorld();
         }
         if (player.State == PlayerState.Leaving)
         {
