@@ -37,6 +37,9 @@ public sealed partial class GameSession
     /// <summary>Moved heroes go to the players far from them once a second (0x4DC478).</summary>
     private static readonly TimeSpan HeroUpdateInterval = TimeSpan.FromSeconds(1);
 
+    /// <summary>How long (ms) a hero entering the world is protected.</summary>
+    private const int EntryProtection = 10000;
+
     private long _nextHeroUpdate;
 
     private readonly ServerOptions _options;
@@ -356,6 +359,7 @@ public sealed partial class GameSession
         if (now >= _nextHeroUpdate)
         {
             _nextHeroUpdate = now + (long)HeroUpdateInterval.TotalMilliseconds;
+            EndProtection(now);
             SendMovedHeroes();
         }
         if (now >= _nextCalendar)

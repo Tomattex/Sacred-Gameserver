@@ -675,6 +675,7 @@ public sealed partial class GameSession
     {
         player.State = PlayerState.InGame;
         player.LastActivity = Ticks;
+        player.EnteredAt = Ticks;
         if (message.Type == EnteredWorldHost && message.Body.Length >= 4)
         {
             WorldSectors = BinaryPrimitives.ReadInt32LittleEndian(message.Body);

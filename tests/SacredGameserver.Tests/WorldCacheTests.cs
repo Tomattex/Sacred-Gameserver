@@ -118,6 +118,9 @@ public class WorldCacheTests
         Assert.Equal(~0xE2009Cu, BinaryPrimitives.ReadUInt32LittleEndian(body[217..]));
         Assert.Equal(0xD408, BinaryPrimitives.ReadUInt16LittleEndian(body[250..]));
         Assert.Equal(0, body[272]);
+
+        world.EndProtection(400);
+        Assert.Equal(~0xEA009Cu, BinaryPrimitives.ReadUInt32LittleEndian(world.PlainBody(400).AsSpan(8 + 217)));
     }
 
     [Fact]

@@ -47,8 +47,9 @@ Not yet:
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see
 [docs/protocol.md](docs/protocol.md)), and so is a recording of a real client loading the world (`--capture`,
-replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. A real client has joined it and
-played alone.
+replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. Two real clients (2.28) have played
+in it together: chat, party, walking and portals, a trade, dropping and picking up, leaving and coming back, the
+same creatures and items on both sides. Fighting has not been checked with two clients yet.
 
 ## Building
 

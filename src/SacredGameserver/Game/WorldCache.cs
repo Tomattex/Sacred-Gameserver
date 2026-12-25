@@ -71,6 +71,9 @@ public sealed class WorldCache
     private const uint InSlot = 0x400;
     private const uint Worn = 0x1000;
 
+    // Creature +0x200.
+    private const uint Protected = 0x80000;
+
     private readonly Dictionary<int, Entry> _objects = [];
 
     public int Count => _objects.Count;
@@ -258,6 +261,16 @@ public sealed class WorldCache
         }
         body.Slice(28, 4).CopyTo(d[(DataCreatureFields + 8)..]);
         body.Slice(32, 4).CopyTo(d[DataCreatureFlags..]);
+    }
+
+    /// <summary>Clears a creature's flag 0x80000 (+0x200), the protection of a hero that just entered the world.</summary>
+    public void EndProtection(int reference)
+    {
+        if (_objects.TryGetValue(reference, out var e) && DataHeader(e) is { IsEmpty: false } d && IsCreatureData(d))
+        {
+            var flags = d[DataCreatureFlags..];
+            BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) & ~Protected);
+        }
     }
 
     /// <summary>

@@ -264,6 +264,9 @@ animates by itself (walking creatures, items in motion). Offsets in the data:
 - Creatures: +121 `0xC0DEF00D`, +125 equipment, +201 71 bytes of fields (creature +0x1F0..+0x2CC), +272 0xAD bytes of
   movement (+0x2ED), +445 the sheet (heroes: `0xDEADBEEF`), and in the last 10 bytes the rider (+0x570). The server
   keeps its own bits 0x44000000 at +205, 0xE2009C at +217 and 0x2BF7 at +250.
+- A hero's bit 0x80000 at +217 (creature +0x200): the server sets it when the player enters the world (`0x4C9FC0`)
+  and clears it in its copy once 10 s have passed (`0x4CBDC1`, internal `0x103`, run with each LAN announcement),
+  telling nobody. Real clients send it set all the time and never clear it.
 - `0x11A {u32 ref, u32 type, u32 0xC0DEF00D, ...}` carries the 71 bytes, `0x11B` a hero's sheet, `0x11C {u32 ref, u32
   quest, u32 flags}` the quest it belongs to at +221 (creature +0x245) and the flags, `0x161` / `0x163` the movement.
 
@@ -644,6 +647,9 @@ Session flags (network object +0x5848, also what the lobby lists): 0x1 dedicated
 0x8 preconfigured, 0x10 campaign, 0x20 free game, 0x40 player killer, 0x80 running, 0x100 silver, 0x200 gold,
 0x400 platinum, 0x800 niobium, 0x1000 clan, 0x2000 special, 0x4000 VIP, 0x8000 savegame, 0x10000 starting,
 0x20000 invisible, 0x40000 underworld.
+
+A client that joins a session listed without 0x80 waits for the `0x018` before it lets its player start, so one that
+is running has to be announced as such.
 
 `Gameserver.cfg`: `NETWORK_PRECONFIG_MODE` 2 free game, 3 player killer, 4 campaign, 5 underworld campaign;
 `NETWORK_PRECONFIG_LEVEL` 1 silver, 2 gold, 3 platinum, 4 niobium, otherwise bronze.

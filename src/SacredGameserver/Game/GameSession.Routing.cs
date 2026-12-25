@@ -305,6 +305,18 @@ public sealed partial class GameSession
     }
 
     /// <summary>
+    /// A hero entering the world is protected (creature +0x200 bit 0x80000): its client never lifts that, the server
+    /// does in its copy after 10 s (0x4CBDC1, internal 0x103), and the others learn it when they next get the hero.
+    /// </summary>
+    private void EndProtection(long now)
+    {
+        foreach (var p in Players.Where(p => p.State == PlayerState.InGame && now - p.EnteredAt > EntryProtection))
+        {
+            _world.EndProtection(p.Slot);
+        }
+    }
+
+    /// <summary>
     /// Once a second (0x4DC478, internal 0x104 at 0x4CBEB1), each hero that moved goes as 0x169 {u32 ref, u32 type,
     /// i32 x, i32 y, u32 layer, u32 sector, data} with origin 0 to the players in the world that don't have its
     /// sector loaded (mode 4), who get no 0x161..0x163 of it. The original sends a hero's mount the same way; this

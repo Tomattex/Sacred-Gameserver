@@ -75,6 +75,9 @@ public sealed class Player
     /// <summary>The player's hero is in the world (0x00F, player +0x7A).</summary>
     public bool HeroInWorld { get; set; }
 
+    /// <summary>When the player entered the world (0x017, 0x018).</summary>
+    public long EnteredAt { get; set; }
+
     /// <summary>The hero moved since its last position went to the players far from it (player +0x79).</summary>
     public bool HeroMoved { get; set; }
 
