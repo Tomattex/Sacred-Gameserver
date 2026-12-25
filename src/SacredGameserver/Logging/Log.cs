@@ -22,6 +22,7 @@ public static class Log
         new UnboundedChannelOptions { SingleReader = true });
     private static Task? _writer;
     private static StreamWriter? _file;
+    private static bool _consoleGone;
 
     public static LogLevel MinimumLevel { get; set; } = LogLevel.Info;
 
@@ -84,6 +85,23 @@ public static class Log
         Lines.Writer.TryWrite(line);
     }
 
+    /// <summary>A terminal can go away under a running server; the file still gets every line then.</summary>
+    private static void WriteToConsole(string line)
+    {
+        if (_consoleGone)
+        {
+            return;
+        }
+        try
+        {
+            Console.WriteLine(line);
+        }
+        catch (IOException)
+        {
+            _consoleGone = true;
+        }
+    }
+
     private static async Task WriteLoopAsync()
     {
         var reader = Lines.Reader;
@@ -91,7 +109,7 @@ public static class Log
         {
             while (reader.TryRead(out var line))
             {
-                Console.WriteLine(line);
+                WriteToConsole(line);
                 _file?.WriteLine(line);
             }
             if (_file is not null)

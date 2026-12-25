@@ -57,11 +57,21 @@ internal static partial class Program
             e.Cancel = true;
             RequestShutdown();
         };
-        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+        var stopped = new ManualResetEventSlim();
+        void Stop(PosixSignalContext context)
         {
-            ctx.Cancel = true;
+            context.Cancel = true;
             RequestShutdown();
-        });
+            if (OperatingSystem.IsWindows())
+            {
+                // Windows ends the process as soon as the handler returns.
+                stopped.Wait();
+            }
+        }
+        // SIGHUP: the terminal is gone (tmux kill-session, a lost ssh, a closed console window). A machine going down
+        // sends it to login sessions right after SIGTERM.
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        using var sighup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, Stop);
 
         var exitCode = 0;
         try
@@ -75,6 +85,7 @@ internal static partial class Program
         }
         Log.Info("Gameserver stopped");
         await Log.StopAsync();
+        stopped.Set();
         return exitCode;
     }
 

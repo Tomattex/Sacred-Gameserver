@@ -110,7 +110,7 @@ It needs `Pak\Weapon.pak`, `Items.pak`, `Items03.pak`, `Bin\wpmod.bin` and `Bala
 
 The console accepts `status`, `kick <slot>`, `say <text>`, `save` (Closed Net characters) and `quit`; with
 `--control=<path>` a running server takes the same commands from `sacred-gameserver ctl --control=<path> <command>`.
-SIGTERM and Ctrl+C shut down cleanly.
+SIGTERM, SIGHUP (a closed terminal, `tmux kill-session`) and Ctrl+C shut down cleanly.
 
 To register at a lobby: `--internet --lobby-host=<host> --lobby-port=7066` (or `NETWORK_INTERNET : 1` and
 `NETWORK_LOBBY` in `Gameserver.cfg`). The session is listed in the lobby's Open Net channel.
