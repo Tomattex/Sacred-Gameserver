@@ -51,7 +51,8 @@ death and the respawn. In a campaign: the story and its quests for both, progres
 and coming back. In Closed Net, on a local copy of the Kryotek lobby: characters loaded and stored back with their
 experience, gold, items and horse, also after a cut connection, a death and stopping the server.
 Three at once: one joining late, a party, a trade while the third asks for one, hunting apart and meeting again,
-the host dropping out.
+the host dropping out. Four at once in a Closed Net campaign, the last joining late: the same quests for all, one
+accepted by the late joiner, the host leaving and coming back, a trade, an item corrected by `--item-check=repair`.
 
 ## Building
 
