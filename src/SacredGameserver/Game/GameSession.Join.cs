@@ -20,6 +20,15 @@ public sealed partial class GameSession
     private const int ListRecordSize = 834;
     private const int ListSize = ListRecordSize * 17;
 
+    /// <summary>
+    /// Only the player in this slot becomes host on joining (0x4EBC0F): a client runs the scripts that fill a new
+    /// world, its chests, characters and quests, only in slot 1.
+    /// </summary>
+    private const int HostSlot = 1;
+
+    /// <summary>Kick reason of the players left without a host.</summary>
+    private const int HostLeftReason = 0x10;
+
     private byte[] _lastPlayerList = [];
 
     private void OnFirstContact(Player player, GameMessage message)
@@ -79,7 +88,7 @@ public sealed partial class GameSession
         PlayerCount++;
 
         byte flags = 0;
-        if (!Players.Any(p => p.IsHost && p.IsReady))
+        if (player.Slot == HostSlot && !Running && !Players.Any(p => p.IsHost && p.IsReady))
         {
             player.IsHost = true;
             // The host's hero decides whether the session is hardcore (0x4EBD5D).
@@ -243,19 +252,39 @@ public sealed partial class GameSession
         return list;
     }
 
-    /// <summary>Makes the first suitable player host (TransferHost 0x4CDC50): 0x00D to the new host.</summary>
-    private void ChooseNewHost()
+    /// <summary>
+    /// The host left (0x4D6B2A). The first other player in the world takes over (TransferHost 0x4CDC50): 0x00D to it.
+    /// With nobody there the session is over, and those still in the room or loading are thrown out: none of them
+    /// could build the world (see <see cref="HostSlot"/>).
+    /// </summary>
+    private void ReplaceHost()
     {
-        var next = Players.FirstOrDefault(p => p.State == PlayerState.InGame)
-            ?? Players.FirstOrDefault(p => p.IsReady);
+        var next = Players.FirstOrDefault(p => p.State == PlayerState.InGame);
         if (next is null)
         {
-            Log.Info("No player left to take over as host");
+            if (Players.Any(p => p.IsReady))
+            {
+                Log.Info("No player in the world to take over as host: the session is over");
+                CloseRoom();
+            }
             return;
         }
         next.IsHost = true;
         Send(next, MessageType.YouAreHost, []);
         Log.Info($"Host changed to {next}");
+    }
+
+    private bool _closingRoom;
+
+    private void CloseRoom()
+    {
+        _closingRoom = true;
+        foreach (var p in Players.Where(p => p.IsReady).ToList())
+        {
+            KickWithReason(p, HostLeftReason);
+        }
+        _closingRoom = false;
+        ResetWorld();
     }
 
     private static string ReadUtf16(ReadOnlySpan<byte> data)

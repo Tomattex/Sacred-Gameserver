@@ -401,6 +401,13 @@ public sealed partial class GameSession
         {
             Leave(player, leaveReason ?? (int)(notifyConnection ? LeaveReason.Kicked : LeaveReason.Disconnected), requested: false);
         }
+        if (player.Slot == HostSlot && !Running && Players.Any(p => p.IsReady) && !Players.Any(p => p.IsReady && p.IsHost))
+        {
+            // It held the host's slot without being host: it never introduced itself, or had left and was slow to
+            // disconnect. The original leaves the others waiting until someone takes the slot; thrown out, one of
+            // them can.
+            CloseRoom();
+        }
         if (player.State == PlayerState.Leaving)
         {
             SendPlayerList();
@@ -423,7 +430,7 @@ public sealed partial class GameSession
         PlayerCount--;
         if (player.IsHost)
         {
-            ChooseNewHost();
+            ReplaceHost();
         }
         if (inWorld)
         {
@@ -441,13 +448,13 @@ public sealed partial class GameSession
         _parties.Leave(player.Slot);
         _parties.ClearInvitations(player.Slot);
         var body = BitConverter.GetBytes(reason);
-        Broadcast(MessageType.PlayerLeft, body, player.Slot);
+        Multicast(MessageType.PlayerLeft, body, player.Slot, p => p != player, toLeaving: true);
         if (requested)
         {
             Send(player, MessageType.PlayerLeft, body, player.Slot);
         }
         PlayerLeft?.Invoke(player);
-        if (!Players.Any(p => p.IsReady))
+        if (!_closingRoom && !Players.Any(p => p.IsReady))
         {
             ResetWorld();
         }

@@ -137,7 +137,7 @@ and `0x00B` somewhere among them: the network thread queues it (`0x4EC10E`) for 
     (`UpdateSector` `0x4CD040`) and then the `0x017` back.
 12. Once its hero is in the world the client sends `0x00F` (empty, `0x4CA1E1`): the server sets player +0x7A,
     which the player list shows, and sends the hero to the other players whose hero is in the world (`0x4CDA80`).
-13. A player leaving (`0x4D6AC0`): the new host gets `0x00D`; a leaver in the world, with the host in the world,
+13. A player leaving (`0x4D6AC0`): the new host gets `0x00D` (see Host); a leaver in the world, with the host in the world,
     gives up its objects (TransferObjects `0x4CDE70`, all with origin 0, to the players that have each object but
     the leaver): its hero's equipment and the hero are destroyed; then, by ref, its items in an inventory and its
     objects bound to a sector nobody else has loaded (a creature's equipment first) are destroyed, the rest go to
@@ -173,9 +173,19 @@ is the session: +0x00 u32 the server's public IPv4, +0x16 wchar[128] session nam
 
 ### Host
 
-The host simulates what nobody else owns. In a dedicated session the first player becomes host; when the host
-leaves, the server picks the next player in the world (`TransferHost` `0x4CDC50`) and sends it `0x00D` (empty);
-`0x00E` tells a former host it no longer is.
+The host simulates what nobody else owns. In a dedicated session the player in slot 1 becomes host on its first
+contact, if there is no host and the session isn't running (`0x4EBBEF`): slots go by connection, so the first to
+speak may not be host. It matters: a client runs the scripts that fill a new world only in slot 1 (sacred.exe
+`0x4A5A20` and others). A host in slot 2 creates 155 objects instead of 1000, and no chests, quests or most
+characters.
+
+When the host leaves, the server picks the next player in the world (`TransferHost` `0x4CDC50`) and sends it `0x00D`
+(empty); `0x00E` tells a former host it no longer is. With nobody in the world the session is over (`0x4D6B6C`): the
+players in the room or loading are kicked with reason 0x10 (`0x157` to them, `0x150` to the others, the leaving host
+included, all before the host's own `0x150`).
+
+If a connection takes slot 1 and closes without a first contact, the original leaves the others in the room without
+a host until someone takes the slot. This server kicks them with reason 0x10 as well, so that one of them can.
 
 ### Object refs and triggers
 

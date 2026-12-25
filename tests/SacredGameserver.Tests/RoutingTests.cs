@@ -490,6 +490,48 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task OnlySlotOneBecomesHostOnJoining()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions { FirstContactTimeout = TimeSpan.FromSeconds(1) });
+        // The first to connect has slot 1, whoever speaks first.
+        await using var first = await FakeClient.ConnectAsync(server.Port);
+        await Task.Delay(100);
+        await using var second = await JoinAsync(server, "Second");
+        await first.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("First"), 0, 0));
+        var welcome = (await first.ReceiveUntilAsync(MessageType.Welcome)).Last();
+        Assert.Equal([1, 1], welcome.Body[..2].ToArray());
+        await second.ReceiveUntilAsync(MessageType.PlayerJoined);
+        Assert.Equal([0, 0], (await PlayerListAsync(second)).AsSpan(2 * 834 + 6, 2).ToArray());
+
+        // The host leaves the room: nobody could build the world, so the others are thrown out (reason 0x10).
+        await first.SendAsync(GameMessage.Create(MessageType.PlayerLeft, new byte[4], 1, 1));
+        var kicked = (await second.ReceiveUntilAsync(MessageType.Kick)).Last();
+        Assert.Equal(0x10, BinaryPrimitives.ReadInt32LittleEndian(kicked.Body));
+        var told = (await first.ReceiveUntilAsync(MessageType.PlayerLeft)).Concat(await first.ReceiveForAsync(Quiet))
+            .Where(m => m.Type == MessageType.PlayerLeft).Select(m => ((int)m.Origin, BinaryPrimitives.ReadInt32LittleEndian(m.Body)));
+        Assert.Equal([(2, 0x10), (1, 0)], told);
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        await Task.Delay(200);
+
+        // A connection that never says anything doesn't keep the others waiting for a host forever.
+        await using var silent = await FakeClient.ConnectAsync(server.Port);
+        await Task.Delay(100);
+        await using var waiting = await JoinAsync(server, "Waiting");
+        await waiting.ReceiveUntilAsync(MessageType.Kick);
+        await Task.Delay(100);
+        await using var next = await FakeClient.ConnectAsync(server.Port);
+        await next.SendAsync(GameMessage.Create(MessageType.FirstContact, FakeClient.FirstContactBody("Next"), 0, 0));
+        Assert.Equal([1, 1], (await next.ReceiveUntilAsync(MessageType.Welcome)).Last().Body[..2].ToArray());
+    }
+
+    private static async Task<byte[]> PlayerListAsync(FakeClient client)
+    {
+        await client.SendAsync(GameMessage.Create(0x021, BitConverter.GetBytes(1), 2, 2));
+        return (await client.ReceiveUntilAsync(MessageType.PlayerList)).Last().Body.ToArray();
+    }
+
+    [Fact]
     public async Task PausingTellsTheOthersOnce()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());
