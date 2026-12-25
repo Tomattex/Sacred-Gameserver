@@ -12,11 +12,26 @@ namespace SacredGameserver.Game;
 /// </summary>
 public sealed class HeroRecord
 {
+    /// <summary>In a savegame the hero is always object 1 and owns everything, whatever slot it was played in.</summary>
+    public const byte SavedSlot = 1;
+
     private const uint ObjectMagic = 0xFEEDF00D;
 
     /// <summary>The enemy-spotted block (0x5CBEA0) saved after a hero with creature +0x200 bit 0x40.</summary>
     private const int EnemyBlockSize = 0x1B8;
     private const uint EnemiesSpotted = 0x40;
+
+    /// <summary>The hero chunk starts with the position again: u32 sector, x, y, layer.</summary>
+    private const int LeadingPosition = 16;
+
+    // A creature's save without anything in its lists, and where its markers are.
+    private const int EmptyCreatureSize = 1225;
+    private const int CreatureMarker = 247;
+    private const int SheetMarker = 945;
+
+    /// <summary>Six u16, creature +0x3F2, in the sheet's block from +0x3B0.</summary>
+    private const int BaseAttributes = 0x42;
+
     private const uint Walking = 0x02000000;
     private const uint InCombat = 0x8000;
 
@@ -101,6 +116,54 @@ public sealed class HeroRecord
                 r.Skip(EnemyBlockSize + 4);
             }
             return r.Offset == chunk.Length ? hero : null;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Another creature's network data (from 0xFEEDF00D) in save format, null if it isn't a creature. The layout is the
+    /// hero's without the position in front. The network doesn't carry a mount's base attributes, and the game takes
+    /// them from the save to work out the rest of its sheet, health included; the animation state is left empty.
+    /// </summary>
+    public static byte[]? CreatureToSave(ReadOnlySpan<byte> data)
+    {
+        var empty = new byte[LeadingPosition + EmptyCreatureSize];
+        var c = empty.AsSpan(LeadingPosition);
+        BinaryPrimitives.WriteUInt32LittleEndian(c, ObjectMagic);
+        // Update-manager registration, as in every creature the game saved.
+        c[4] = 1;
+        c[5] = 1;
+        c[6] = 0x32;
+        BinaryPrimitives.WriteUInt32LittleEndian(c[CreatureMarker..], 0xC0DEF00D);
+        BinaryPrimitives.WriteUInt32LittleEndian(c[SheetMarker..], 0xDEADBEEF);
+        try
+        {
+            if (Parse(empty) is not { } creature || !creature.FullUpdate(data))
+            {
+                return null;
+            }
+            var type = creature.U32("o.type", 0);
+            creature.SetU32("h.+8", 0, type);
+            if (ObjectTypes.HorseAttributes(type) is { } attributes)
+            {
+                for (var i = 0; i < attributes.Length; i++)
+                {
+                    creature.Put("h.+8", BaseAttributes + 2 * i, [attributes[i], 0]);
+                }
+            }
+            creature._fields["o.+39"] = [SavedSlot];
+            if (creature.Mount != 0)
+            {
+                // A mount's +0x570 is its rider.
+                creature.SetU32("c.+570", 0, SavedSlot);
+            }
+            // How it sways while it stands, +0x204, and +0x210, as the constructor sets them (0x4305BA, 0x4304C8).
+            creature.Put("c.+1F0", 0x14, BitConverter.GetBytes(5f));
+            creature.Put("c.+1F0", 0x20, BitConverter.GetBytes(1f));
+            return creature.Write()[LeadingPosition..];
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -229,6 +292,14 @@ public sealed class HeroRecord
 
     /// <summary>The hero chunk as the save serializer writes it.</summary>
     public byte[] ToArray()
+    {
+        var saved = Clone();
+        saved.SetU32("o.ref", 0, SavedSlot);
+        saved._fields["o.+39"] = [SavedSlot];
+        return saved.Write();
+    }
+
+    private byte[] Write()
     {
         _fields["pre.sector"] = [.. _fields["o.sector"], 0, 0];
         _fields["pre.x"] = [.. _fields["o.x"]];

@@ -73,4 +73,20 @@ public static class ObjectTypes
 
     /// <summary>The horses, creatures of kind 4 (0x4021C0; read from a running original).</summary>
     public static bool IsHorse(uint type) => type is 201 or 261 or >= 550 and <= 558;
+
+    /// <summary>A horse's six base attributes, bytes +0xC..+0x11 of its Creature.pak record (0x409B40).</summary>
+    public static byte[]? HorseAttributes(uint type) => type switch
+    {
+        201 => [25, 25, 25, 16, 10, 15],
+        261 => [21, 25, 22, 16, 0, 20],
+        550 or 553 => [12, 10, 18, 12, 0, 5],
+        551 => [13, 12, 17, 12, 0, 5],
+        552 => [12, 11, 18, 12, 0, 6],
+        554 => [13, 9, 18, 13, 0, 5],
+        555 => [11, 10, 18, 16, 0, 4],
+        556 => [13, 10, 18, 13, 0, 5],
+        557 => [10, 20, 15, 20, 0, 10],
+        558 => [10, 10, 18, 11, 0, 5],
+        _ => null,
+    };
 }

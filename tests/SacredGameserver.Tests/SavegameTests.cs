@@ -72,6 +72,98 @@ public class SavegameTests(ITestOutputHelper output)
         Assert.Equal(0x115C + 8 + 4, inventory.Data.Length);
     }
 
+    /// <summary>A creature's or an item's network data: its markers and the given values.</summary>
+    private static byte[] ObjectData(int size, uint magic, int reference, int type, params (int Offset, int Value)[] values)
+    {
+        var data = new byte[size];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), reference);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), type);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(41), 0xF00DFACE);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(121), magic);
+        foreach (var (offset, value) in values)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(offset), value);
+        }
+        return data;
+    }
+
+    private static byte[] LobbyData(params (int Type, byte[] Data)[] chunks)
+    {
+        var file = new byte[0x100 + 12 * chunks.Length];
+        "AMH"u8.CopyTo(file);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(4), chunks.Length);
+        foreach (var (i, (type, data)) in chunks.Index())
+        {
+            var packed = Savegame.Deflate(data);
+            byte[] chunk = type == Savegame.Preview
+                ? data
+                : [.. BitConverter.GetBytes(0xBAADC0DE), .. BitConverter.GetBytes(packed.Length), .. new byte[24], .. packed];
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x100 + 12 * i), type);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x104 + 12 * i), file.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x108 + 12 * i), data.Length);
+            file = [.. file, .. chunk];
+        }
+        var blob = Savegame.Deflate(file);
+        return [.. new byte[556], .. BitConverter.GetBytes(blob.Length), .. BitConverter.GetBytes(file.Length), .. blob];
+    }
+
+    [Fact]
+    public void TheMountIsSavedWithWhatItWears()
+    {
+        const int horse = 400, saddle = 401, sword = 402, bow = 403, slot = 2, slots = 125, sheet = 445;
+        const uint creature = 0xC0DEF00D, item = 0xBAADC0DE;
+        var marker = (sheet, unchecked((int)0xDEADBEEF));
+        byte[] hero = [.. new byte[16], .. HeroRecord.CreatureToSave(
+            ObjectData(533, creature, slot, 4, marker, (36, slot), (slots + 4 * 0xD, sword)))!];
+        BinaryPrimitives.WriteInt32LittleEndian(hero.AsSpan(16 + 921), horse);
+        (uint, byte[]) Item(int reference, int type) =>
+            ((uint)type, ObjectData(265, item, reference, type, (36, slot), (261, unchecked((int)item))));
+        var objects = new Dictionary<int, (uint, byte[])>
+        {
+            [horse] = (552, ObjectData(533, creature, horse, 552, marker, (36, slot), (slots + 4 * 5, saddle), (sheet + 52, 6), (523, slot))),
+            [saddle] = Item(saddle, 3000),
+            [sword] = Item(sword, 3001),
+            [bow] = Item(bow, 3002),
+        };
+        var inventory = Inventory.Empty(slot).Data;
+        BinaryPrimitives.WriteInt32LittleEndian(inventory.AsSpan(0x100C), sword);
+        BinaryPrimitives.WriteInt32LittleEndian(inventory.AsSpan(0x100C + 12), bow);
+        var character = CharacterSave.FromLobby(LobbyData(
+            (Savegame.HeroSelf, hero),
+            (Savegame.Inventory, inventory), (Savegame.Inventory2, Inventory.Empty(0x11).Data),
+            (Savegame.HeroItems, new byte[4]), (Savegame.Preview, new byte[556])), slot)!;
+        Assert.NotNull(character);
+
+        character.ToLobbyData(r => objects.TryGetValue(r, out var o) ? o : null);
+
+        // 16 of the hero's 19 slots, all empty, the horse and its only item, then the weapon sets' 10 places.
+        var file = Savegame.Parse(character.SavedFile)!;
+        var items = file[Savegame.HeroItems]!;
+        Assert.Equal(28, BinaryPrimitives.ReadInt32LittleEndian(items));
+        Assert.True(items.AsSpan(4, 4 * 16).IndexOfAnyExcept((byte)0) < 0);
+        var saved = items.AsSpan(4 + 4 * 16);
+        Assert.Equal(552, BinaryPrimitives.ReadInt32LittleEndian(saved));
+        Assert.Equal(0xFEEDF00D, BinaryPrimitives.ReadUInt32LittleEndian(saved[4..]));
+        // An object's type, reference, wearer and owner. The hero is always object 1 there, whatever its slot was.
+        (int Type, int Reference, int Wearer, int Owner) Head(ReadOnlySpan<byte> o) => (BinaryPrimitives.ReadInt32LittleEndian(o),
+            BinaryPrimitives.ReadInt32LittleEndian(o[14..]), BinaryPrimitives.ReadInt32LittleEndian(o[41..]), o[54]);
+        const int itemSize = 4 + 394;
+        Assert.Equal((552, horse, 0, 1), Head(saved));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(saved[(4 + 921)..]));
+        Assert.Equal((3000, saddle, horse, 1), Head(saved[(4 + 1225)..]));
+        Assert.Equal((3001, sword, 1, 1), Head(saved[(4 + 1225 + itemSize)..]));
+        Assert.Equal((3002, bow, 0, 1), Head(saved[(4 + 1225 + 2 * itemSize)..]));
+        Assert.Equal((0, 1, 0, 1), Head([0, 0, 0, 0, .. file[Savegame.HeroSelf]!.AsSpan(16)]) with { Type = 0 });
+        Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(file[Savegame.Inventory]!));
+        // Its type, base attributes (creature +0x3F2) and level.
+        var block = saved.Slice(4 + 945 + 4 + 24, 0xEE);
+        Assert.Equal(552, BinaryPrimitives.ReadInt32LittleEndian(block));
+        Assert.Equal(new byte[] { 12, 0, 11, 0, 18, 0, 12, 0, 0, 0, 6, 0, 6, 0 }, block.Slice(0x42, 14).ToArray());
+        Assert.All(new uint[] { 201, 261, 550, 551, 552, 553, 554, 555, 556, 557, 558 },
+            t => Assert.True(ObjectTypes.IsHorse(t) && ObjectTypes.HorseAttributes(t)!.Length == 6));
+    }
+
     /// <summary>Every item of a saved grid (SACREDGS_SAVE) taken out through a covered cell and put back.</summary>
     [SkippableFact]
     public void SavedGridsComeBackWhenTheirItemsMove()

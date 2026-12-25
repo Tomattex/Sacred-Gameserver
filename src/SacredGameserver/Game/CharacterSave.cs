@@ -39,7 +39,7 @@ public sealed class CharacterSave
     private static readonly HashSet<ushort> HeroMessages =
         [0x169, 0x16C, 0x16E, 0x16F, 0x11A, 0x11B, 0x11D, 0x11E, 0x161, 0x162, 0x163, 0x17F];
 
-    // Equipment slots the writer leaves out of the item list.
+    // Equipment slots the writer leaves out of the item list; the hands' items come with the weapon sets.
     private static readonly HashSet<int> UnsavedSlots = [0xC, 0xD, 0x12];
 
     private readonly Savegame _save;
@@ -191,7 +191,7 @@ public sealed class CharacterSave
     {
         var preview = BuildPreview(objects);
         _save[Savegame.HeroSelf] = _hero.ToArray();
-        _save[Savegame.Inventory] = _inventory.Data;
+        _save[Savegame.Inventory] = [HeroRecord.SavedSlot, 0, .. _inventory.Data.AsSpan(2)];
         _save[Savegame.Inventory2] = _inventory2.Data;
         _save[Savegame.HeroItems] = BuildItems(objects);
         _save[Savegame.Preview] = preview;
@@ -224,45 +224,41 @@ public sealed class CharacterSave
 
     /// <summary>
     /// HeroData1 (0xC8, saveHero's order): u32 count, then per item u32 type and the item in save format, or u32 0:
-    /// the two inventories' grids, the equipped slots, the mount and its slots, the weapon sets.
+    /// the two inventories' grids, the equipped slots, the mount and what it wears (its empty slots are left out,
+    /// 0x46F0EF), the weapon sets.
     /// </summary>
     private byte[] BuildItems(Func<int, (uint Type, byte[] Data)?> objects)
     {
         var list = new List<int>();
         list.AddRange(_inventory.Items());
         list.AddRange(_inventory2.Items());
-        var equipped = new HashSet<int>();
+        var wearers = new Dictionary<int, int>();
         var slots = _hero.EquipmentSlots;
         for (var s = 0; s < slots.Length; s++)
         {
+            wearers[slots[s]] = HeroRecord.SavedSlot;
             if (!UnsavedSlots.Contains(s))
             {
                 list.Add(slots[s]);
-                equipped.Add(slots[s]);
             }
         }
-        if (_hero.Mount != 0)
+        if (_hero.Mount != 0 && objects(_hero.Mount) is { } mount)
         {
             list.Add(_hero.Mount);
-            var mountSlots = objects(_hero.Mount) is { } mount ? HeroRecord.EquipmentOf(mount.Data) : null;
-            for (var s = 0; s < 19; s++)
+            foreach (var worn in (HeroRecord.EquipmentOf(mount.Data) ?? [])[..0x12].Where(i => i != 0))
             {
-                if (s != 0x12)
-                {
-                    list.Add(mountSlots?[s] ?? 0);
-                }
+                list.Add(worn);
+                wearers[worn] = _hero.Mount;
             }
         }
-        foreach (var reference in _inventory.WeaponSetItems())
-        {
-            list.Add(reference);
-            equipped.Add(reference);
-        }
+        // Of these only the set in use is worn: the hands' slots 0xC and 0xD.
+        list.AddRange(_inventory.WeaponSetItems());
         using var result = new MemoryStream();
         result.Write(BitConverter.GetBytes(list.Count));
         foreach (var reference in list)
         {
-            if (reference != 0 && objects(reference) is { } item && ItemFormat.ToSave(item.Data, equipped.Contains(reference)) is { } saved)
+            if (reference != 0 && objects(reference) is { } item &&
+                (ItemFormat.ToSave(item.Data, wearers.GetValueOrDefault(reference)) ?? HeroRecord.CreatureToSave(item.Data)) is { } saved)
             {
                 result.Write(BitConverter.GetBytes(item.Type));
                 result.Write(saved);
