@@ -36,7 +36,7 @@ public sealed class WorldCache
 
     // Offsets in the data: the header's flags, trigger table entry and owner; the cObject3D part, its facing and its +0xB0; the
     // class's own part, a creature's equipment, its changing fields (+0x1F0..; what 0x11A carries) with its flags
-    // (+0x200), remaining time (+0x245) and master (+0x251), its movement (+0x2ED) and a hero's sheet.
+    // (+0x200), quest (+0x245) and master (+0x251), its movement (+0x2ED) and a hero's sheet.
     private const int DataFlags = 12;
     private const int DataTrigger = 31;
     private const int DataOwner = 36;
@@ -47,7 +47,7 @@ public sealed class WorldCache
     private const int DataEquipment = 125;
     private const int DataCreatureFields = 201;
     private const int DataCreatureFlags = 217;
-    private const int DataTime = 221;
+    private const int DataQuest = 221;
     private const int DataMaster = 233;
     private const int DataMovement = 272;
     private const int DataSheet = 445;
@@ -183,8 +183,8 @@ public sealed class WorldCache
 
     /// <summary>
     /// 0x11A {u32 ref, u32 type, 0xC0DEF00D, 71 bytes}: a creature's changing fields (+0x1F0..+0x2CC), in the layout
-    /// they have in its full data; 0x11B, the same with a hero's sheet (0x4CEA6A). 0x11C {u32 ref, u32 time, u32 flags}: its
-    /// remaining time (+0x245) and the object's flags (0x4C571C).
+    /// they have in its full data; 0x11B, the same with a hero's sheet (0x4CEA6A). 0x11C {u32 ref, u32 quest, u32 flags}:
+    /// the quest it belongs to (+0x245) and the object's flags (0x4C571C).
     /// </summary>
     public void Change(ushort type, ReadOnlySpan<byte> body)
     {
@@ -207,7 +207,7 @@ public sealed class WorldCache
                 e.ReplaceData(data);
                 break;
             case 0x11C:
-                body.Slice(4, 4).CopyTo(d[DataTime..]);
+                body.Slice(4, 4).CopyTo(d[DataQuest..]);
                 body.Slice(8, 4).CopyTo(d[DataFlags..]);
                 break;
         }

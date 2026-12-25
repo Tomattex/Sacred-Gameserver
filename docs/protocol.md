@@ -265,7 +265,7 @@ animates by itself (walking creatures, items in motion). Offsets in the data:
   movement (+0x2ED), +445 the sheet (heroes: `0xDEADBEEF`), and in the last 10 bytes the rider (+0x570). The server
   keeps its own bits 0x44000000 at +205, 0xE2009C at +217 and 0x2BF7 at +250.
 - `0x11A {u32 ref, u32 type, u32 0xC0DEF00D, ...}` carries the 71 bytes, `0x11B` a hero's sheet, `0x11C {u32 ref, u32
-  time, u32 flags}` the time left at +221 and the flags, `0x161` / `0x163` the movement.
+  quest, u32 flags}` the quest it belongs to at +221 (creature +0x245) and the flags, `0x161` / `0x163` the movement.
 
 ### Sectors
 
@@ -529,8 +529,9 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     60000 records, all go.
 
   Lists grown by an index get empty records; the original's are default-constructed objects whose fixed fields hold
-  whatever was in memory. Not applied here: `0x1CD {u32 key, u32, u32, ...}` (`0x44C560`), which looks a creature up
-  and changes `0x1B4`'s 80-byte records by fields of the server's copy of it. Checked against the original on a
+  whatever was in memory. Not applied here: `0x1CD {u32 key, ...}` (`0x44C560`), which moves a creature to
+  another quest (its +0x245, the ref at +0x4C of the quests' 80-byte records in `0x1B4`) and adds the index of a
+  script name in a table of the game data to a list; no recording has one. Checked against the original on a
   recorded session and with crafted messages, creates and destroys: `0x1B1` and `0x1B3` are the same bytes, `0x1B2`
   but for the stack bytes the original leaves after a new name, `0x1B4` but for the memory in grown records.
 - Triggers, the table `0x1B1` carries (16 bytes each in memory: u32 id, u16 flags +4, u32 +6 the object its script
