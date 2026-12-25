@@ -144,3 +144,7 @@ Recordings of real sessions are how the remaining message types get implemented.
 | `tests/SacredGameserver.Tests` | Unit tests and loopback tests with a scripted client |
 | `docs/protocol.md` | The protocol as far as it is reverse engineered, with addresses in the original |
 | `deploy/` | systemd unit, installer, example configuration, packaging script |
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE)
