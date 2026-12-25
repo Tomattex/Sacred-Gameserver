@@ -365,6 +365,12 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     `UpdateSector` for the item: the players in the world that lack it get `0x16E` (carried, no position) or
     `0x16F`. `0x15E` / `0x160 {u32 rider, u32 mount}` of a hero do the same for the mount, then go to every player
     in the world.
+  - `0x13C {u32 item, f32[3], i32 x, i32 y, u32 layer, u32 sector, f32[6] speed and spin, f32[3], u32 creature, ...}`,
+    76 bytes: an item leaves the creature that had it and falls, a dead monster's weapon for instance (`0x496070`,
+    `0x4184C2`). The copy is no longer worn (flag 0x400) or carried (0x2), is in motion (0x100000) and lies at that
+    place, so a player that loads the sector later gets it. `0x146 {u32 item, i32 x, i32 y, u32 layer, u32 sector, f32
+    degrees}`: it has landed (`0x4969D0`, flag 0x200) and is turned that way. Types of classes 9, 16 and 28 (potions,
+    upgrades) don't react to these, nor do effects and arrows; both are relayed all the same.
   - `0x140 {u32 item, i32 x, i32 y, u32 layer, u32 sector}`: the owner drops an item; `0x147`, a throw, may move
     anyone's. The item is back in the world at that place, `UpdateSector` sends it to the players that lack it.
   - Creatures go to the players near them. Distances are the original's (`0x433660`): the rounded integer square

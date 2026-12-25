@@ -61,6 +61,23 @@ public static class ObjectTypes
         _ => type,
     };
 
+    // The types of classes 9, 16 and 28 (potions, upgrades and the like).
+    private static readonly (uint First, uint Last)[] Unmoved =
+    [
+        (3904, 3904), (3999, 3999), (4097, 4105), (4125, 4137), (4150, 4162), (4175, 4180), (4200, 4209),
+        (4211, 4224), (4231, 4243), (4250, 4257), (4275, 4304), (4613, 4639), (5056, 5064), (5137, 5146),
+        (5168, 5172), (5375, 5387), (5390, 5420), (5553, 5573), (5576, 5587), (5592, 5598), (5600, 5600),
+        (5602, 5602), (5604, 5604), (5606, 5606), (5609, 5631), (5634, 5646), (5767, 5782), (6081, 6081),
+        (6094, 6094),
+    ];
+
+    /// <summary>
+    /// Whether an object flies and lands where 0x13C and 0x146 say. The classes above have message handlers of their
+    /// own (0x4204D0, 0x420960, 0x420DE0) that don't know these events, and so do effects and arrows.
+    /// </summary>
+    public static bool CanFly(uint type) =>
+        !IsEffectOrArrow(type) && !Unmoved.Any(r => type >= r.First && type <= r.Last);
+
     // The types of class 12 (cObjectFX, the effects) and 27 (cArrow3D); class 34 (cObjectFRZ) has none.
     private static readonly (uint First, uint Last)[] EffectsAndArrows =
         [(768, 924), (939, 939), (1004, 1023), (1150, 1181), (3068, 3071), (3074, 3079)];

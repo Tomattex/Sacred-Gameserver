@@ -252,6 +252,31 @@ public sealed partial class GameSession
             Log.Debug($"{player}: ITEM_DROP of #{reference}, which belongs to #{_world.OwnerOf(reference)} or is in an inventory, dropped");
             return;
         }
+        PutInWorld(reference, body[4..]);
+        UpdateObject(reference);
+        PassOn(player, message);
+    }
+
+    /// <summary>
+    /// 0x13C {u32 item, f32[3], i32 x, i32 y, u32 layer, u32 sector, f32[6] speed and spin, f32[3], u32 creature, ...}:
+    /// an item leaves the creature that had it, for instance a dead one's weapon, and falls (0x496070, 0x4184C2). From
+    /// then on it is in the world at that place: whoever loads the sector later gets it.
+    /// </summary>
+    private void OnFly(ReadOnlySpan<byte> body)
+    {
+        var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (!ObjectTypes.CanFly(_world.TypeOf(reference) ?? 0))
+        {
+            return;
+        }
+        _world.TakeOff(reference);
+        _world.SetTriggerIndex(reference, 0);
+        PutInWorld(reference, body[16..]);
+    }
+
+    /// <summary>The object leaves the inventory it is in and lies at {i32 x, i32 y, u32 layer, u32 sector} (0x46B9A0).</summary>
+    private void PutInWorld(int reference, ReadOnlySpan<byte> position)
+    {
         _world.ChangeFlags(reference, 0, WorldCache.Ethereal);
         if (_world.HolderOf(reference) is >= 1 and <= 16 and var holder)
         {
@@ -259,12 +284,10 @@ public sealed partial class GameSession
         }
         _world.SetHolder(reference, 0);
         _world.Move(reference,
-            BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
-            BinaryPrimitives.ReadInt32LittleEndian(body[8..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(body[12..]),
-            BinaryPrimitives.ReadUInt16LittleEndian(body[16..]));
-        UpdateObject(reference);
-        PassOn(player, message);
+            BinaryPrimitives.ReadInt32LittleEndian(position),
+            BinaryPrimitives.ReadInt32LittleEndian(position[4..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(position[8..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(position[12..]));
     }
 
     /// <summary>

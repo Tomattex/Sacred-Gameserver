@@ -64,6 +64,9 @@ public sealed class WorldCache
     // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed, 0x10000000
     // belongs to its sector (spawned there).
     public const uint Ethereal = 0x2;
+
+    /// <summary>The flag of an item that flies (0x13C) until it lands (0x146).</summary>
+    private const uint InMotion = 0x100000;
     public const uint Destroyed = 0x10;
     public const uint Open = 0x4000;
     public const uint SectorBound = 0x10000000;
@@ -76,6 +79,9 @@ public sealed class WorldCache
     // 0x400: in an equipment slot (its creature at +0x2C); 0x1000: put there by 0x11E.
     private const uint InSlot = 0x400;
     private const uint Worn = 0x1000;
+
+    /// <summary>Set on an object in the world that lands (0x146).</summary>
+    private const uint Landed = 0x200;
 
     // Creature +0x200: a hero that just entered the world; the only flag a movement changes.
     private const uint Protected = 0x80000;
@@ -348,7 +354,7 @@ public sealed class WorldCache
         {
             return data;
         }
-        var flags = BinaryPrimitives.ReadUInt32LittleEndian(d[DataFlags..]) & ~PrivateFlags | (e.Equipped ? Worn : 0);
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(d[DataFlags..]) & ~PrivateFlags | (e.Equipped ? Worn : 0) | (e.Landed ? Landed : 0);
         if (Has3DPart(d))
         {
             d[Data3DState] = (byte)(e.JustRead ? d[Data3DState] | 4 : d[Data3DState] & ~4);
@@ -559,6 +565,43 @@ public sealed class WorldCache
         }
     }
 
+    /// <summary>
+    /// 0x146: an item has landed (0x4969D0, 0x46D760), turned by <paramref name="degrees"/>: the direction on the
+    /// screen, taken through the game's projection (0x418415, 0x478270). A carried one gets the position too.
+    /// </summary>
+    public void Land(int item, int x, int y, uint layer, int sector, float degrees)
+    {
+        if (!_objects.TryGetValue(item, out var e))
+        {
+            return;
+        }
+        var carried = (Flags(item) & Ethereal) != 0;
+        ChangeFlags(item, 0, carried ? InMotion : InMotion | 1);
+        e.Landed |= !carried;
+        Move(item, x, y, layer, sector);
+        var d = DataHeader(e);
+        if (Has3DPart(d) && ObjectTypes.CanFly(TypeOf(item) ?? 0))
+        {
+            const double along = 0.8944271802902222, across = 0.4472135901451111, scale = 1.25;
+            var angle = degrees * (double)0.0174532923847f;
+            double cos = (float)Math.Cos(angle), sin = (float)Math.Sin(angle);
+            BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], (float)((across * cos + along * sin) * scale));
+            BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 4)..], (float)((along * sin - across * cos) * scale));
+            BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 8)..], 0);
+        }
+    }
+
+    /// <summary>An item flies off whatever wore it (0x4184C2, 0x4189B0): no longer worn, in motion.</summary>
+    public void TakeOff(int item)
+    {
+        if (_objects.TryGetValue(item, out var e))
+        {
+            ChangeFlags(item, InMotion, InSlot | 0x800000 | ((Flags(item) & Ethereal) == 0 ? 1u : 0));
+            e.Landed = false;
+            e.JustRead = false;
+        }
+    }
+
     /// <summary>The trigger table entry the object uses (object +0x34, set by 0x174), 0 for none.</summary>
     public int TriggerIndexOf(int reference) => _objects.TryGetValue(reference, out var e) ? e.TriggerIndex : 0;
 
@@ -761,6 +804,8 @@ public sealed class WorldCache
 
         /// <summary>An 0x11E put the item into an equipment slot.</summary>
         public bool Equipped { get; set; }
+
+        public bool Landed { get; set; }
 
         /// <summary>The server read the object's data and didn't touch its state since (+0xB0 bit 4).</summary>
         public bool JustRead { get; set; }

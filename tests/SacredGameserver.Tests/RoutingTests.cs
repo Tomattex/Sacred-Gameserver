@@ -34,7 +34,9 @@ public class RoutingTests
     {
         await client.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(slot, 3, 100, x: x), slot, slot));
         await client.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], slot, slot));
-        await client.ReceiveUntilAsync(MessageType.PlayerList);
+        // Not the player list: another player's arrival sends one too.
+        await client.SendAsync(GameMessage.Create(MessageType.TimeSync, new byte[16], slot, slot));
+        await client.ReceiveUntilAsync(MessageType.TimeSyncReply);
     }
 
     /// <summary>0x163 {u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}.</summary>
@@ -263,6 +265,42 @@ public class RoutingTests
             var heard = await client.ReceiveUntilAsync(MessageType.Kill);
             Assert.Equal(Kill(1, 2, 51), Assert.Single(heard, m => m.Type == MessageType.Kill).Body);
         }
+    }
+
+    [Fact]
+    public async Task WhatACreatureDropsIsThereForWhoeverComesLater()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var near = await EnterAsync(server, 2, 100);
+        await using var far = await EnterAsync(server, 3, 300);
+        await host.SendAsync(GameMessage.Create(WorldCache.Create, WorldCacheTests.Item(0x40, 1712, 0x402, owner: 1, holder: 0), 1, 1));
+        await near.ReceiveUntilAsync(WorldCache.Create);
+        await far.ReceiveUntilAsync(WorldCache.Create);
+
+        // The item leaves its creature at (5000, 6000) and lands a little further: those around see it.
+        var fly = new byte[76];
+        BinaryPrimitives.WriteInt32LittleEndian(fly, 0x40);
+        BinaryPrimitives.WriteInt32LittleEndian(fly.AsSpan(16), 5000);
+        BinaryPrimitives.WriteInt32LittleEndian(fly.AsSpan(20), 6000);
+        BinaryPrimitives.WriteInt32LittleEndian(fly.AsSpan(28), 100);
+        var land = new byte[24];
+        BinaryPrimitives.WriteInt32LittleEndian(land, 0x40);
+        BinaryPrimitives.WriteInt32LittleEndian(land.AsSpan(4), 5014);
+        BinaryPrimitives.WriteInt32LittleEndian(land.AsSpan(8), 6003);
+        BinaryPrimitives.WriteInt32LittleEndian(land.AsSpan(16), 100);
+        await host.SendAsync(GameMessage.Create(0x13C, fly, 1, 1));
+        await host.SendAsync(GameMessage.Create(0x146, land, 1, 1));
+        Assert.Contains(await near.ReceiveUntilAsync(0x146), m => m.Type == 0x13C);
+        Assert.DoesNotContain(await far.ReceiveForAsync(Quiet), m => m.Type is 0x13C or 0x146);
+
+        // The third player gets there later.
+        await far.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 300, [100], [300]), 3, 3));
+        var item = Assert.Single(await far.ReceiveUntilAsync(MessageType.SectorChange),
+            m => (WorldCache.IsCreate(m.Type) || WorldCache.IsUpdate(m.Type)) && BinaryPrimitives.ReadInt32LittleEndian(m.Body) == 0x40);
+        Assert.Equal(5014, BinaryPrimitives.ReadInt32LittleEndian(item.Body[8..]));
+        Assert.Equal(6003, BinaryPrimitives.ReadInt32LittleEndian(item.Body[12..]));
+        Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(item.Body[(24 + 12)..]) & WorldCache.Ethereal);
     }
 
     [Fact]

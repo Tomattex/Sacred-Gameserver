@@ -210,6 +210,9 @@ public sealed partial class GameSession
             case 0x140 or 0x147:
                 OnDrop(player, message);
                 return;
+            case 0x13C when body.Length >= 32 && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)):
+                OnFly(message.Body);
+                break;
             case PickUp:
                 OnPickUp(player, message);
                 return;

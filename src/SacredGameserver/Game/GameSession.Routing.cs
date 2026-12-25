@@ -338,8 +338,8 @@ public sealed partial class GameSession
     /// <summary>
     /// Movements carry the object's new position {i32 x, i32 y, u32 layer, u32 sector}: 0x161 and 0x163 after a
     /// dword of flags, 0x162, 0x146, 0x165, 0x179 and an attack, 0x17C (0x4D33F0), right after the ref (0x4969D0,
-    /// 0x4964A5). Only a creature's copy moves; any other object stays where it was created (checked against the
-    /// original).
+    /// 0x4964A5). Only a creature's copy moves; any other object stays where it was created, but for an item that
+    /// lands, 0x146 (checked against the original).
     /// </summary>
     private void TrackPosition(ushort type, ReadOnlySpan<byte> body)
     {
@@ -356,6 +356,16 @@ public sealed partial class GameSession
         var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
         if (!ObjectTypes.IsCreature(_world.TypeOf(reference) ?? 0))
         {
+            if (type == 0x146 && body.Length >= 24)
+            {
+                _world.Land(
+                    reference,
+                    BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
+                    BinaryPrimitives.ReadInt32LittleEndian(body[8..]),
+                    BinaryPrimitives.ReadUInt32LittleEndian(body[12..]),
+                    BinaryPrimitives.ReadUInt16LittleEndian(body[16..]),
+                    BinaryPrimitives.ReadSingleLittleEndian(body[20..]));
+            }
             return;
         }
         if (type is 0x161 or 0x162 or 0x163 && reference is >= 1 and <= 16 && _slots[reference] is { } hero)
