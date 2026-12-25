@@ -51,6 +51,8 @@ same creatures and items on both sides, killing monsters of their own and of eac
 death and the respawn. In a campaign: the story and its quests for both, progress made by either, saving, loading
 and coming back. In Closed Net, on a local copy of the Kryotek lobby: characters loaded and stored back with their
 experience, gold, items and horse, also after a cut connection, a death and stopping the server.
+Three at once: one joining late, a party, a trade while the third asks for one, hunting apart and meeting again,
+the host dropping out.
 
 ## Building
 
