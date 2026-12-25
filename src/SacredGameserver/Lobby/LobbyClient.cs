@@ -46,7 +46,7 @@ public sealed class LobbyClient : IAsyncDisposable
     private readonly string _host;
     private readonly int _port;
     private readonly ILobbySession _session;
-    private readonly Channel<byte[]> _outbox = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<byte[]> _outbox = Channel.CreateUnbounded<byte[]>();
     private readonly CancellationTokenSource _cts = new();
     private readonly HashSet<(int LobbyId, int Slot)> _announced = [];
     private Task? _run;

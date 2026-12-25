@@ -102,6 +102,32 @@ public class LobbyTests
         Assert.Equal(0, lost.Origin);
     }
 
+    [Fact]
+    public async Task ShuttingDownLogsOutOfTheLobby()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var server = await TestServer.StartAsync(new ServerOptions
+        {
+            Internet = true,
+            LobbyHost = "127.0.0.1",
+            LobbyPort = ((IPEndPoint)listener.LocalEndpoint).Port,
+        });
+        var (socket, lobby) = await AcceptServerAsync(listener, timeout.Token);
+        using var _ = socket;
+        await using var __ = lobby;
+        // The server announces itself once it is logged in.
+        await ReadLobbyMessageAsync(lobby, timeout.Token);
+
+        var stopped = server.DisposeAsync().AsTask();
+        while ((await ReadLobbyMessageAsync(lobby, timeout.Token)).Item1 != LobbyMessageType.ServerLogout)
+        {
+        }
+        await stopped;
+        listener.Stop();
+    }
+
     /// <summary>A lobby that accepts the server's logon and login; returns the connection.</summary>
     private static async Task<(TcpClient, TinCatStream)> AcceptServerAsync(TcpListener listener, CancellationToken token)
     {
