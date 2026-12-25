@@ -56,6 +56,8 @@ accepted by the late joiner, the host leaving and coming back, a trade, an item 
 
 ## Building
 
+Built packages are on the [releases page](https://github.com/Tomattex/Sacred-Gameserver/releases).
+
 Requires the .NET 9 SDK.
 
 ```sh

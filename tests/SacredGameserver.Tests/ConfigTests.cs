@@ -12,7 +12,7 @@ public class ConfigTests
         var path = Path.GetTempFileName();
         File.WriteAllText(path, """
             NETWORK_INTERNET : 0
-            NETWORK_IP_ADDRESS : 26.166.83.46
+            NETWORK_IP_ADDRESS : 203.0.113.5
             NETWORK_LOBBY : sacred.example.org
             NETWORK_LOBBYPORT : 7066
             NETWORK_NOCONFIRMATION : 0
@@ -28,7 +28,7 @@ public class ConfigTests
         {
             var o = ConfigLoader.Load([$"--config={path}"], new Dictionary<string, string?>());
             Assert.Equal("My Session", o.SessionName);
-            Assert.Equal(IPAddress.Parse("26.166.83.46"), o.PublicAddress);
+            Assert.Equal(IPAddress.Parse("203.0.113.5"), o.PublicAddress);
             Assert.Equal(GameMode.FreeGame, o.Mode);
             Assert.Equal(SessionLevel.Niobium, o.Level);
             Assert.Equal(16, o.MaxPlayers);
