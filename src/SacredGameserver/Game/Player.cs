@@ -27,6 +27,7 @@ public sealed class Player
         ConnectionId = connectionId;
         EndPoint = endPoint;
         ConnectedAt = LastReceive = LastActivity = now;
+        Inventory = Inventory.Empty(slot);
     }
 
     public int Slot { get; }
@@ -81,6 +82,10 @@ public sealed class Player
     public long LeftAt { get; set; }
 
     public Trade Trade { get; } = new();
+
+    /// <summary>The hero's main inventory and the second one (id 0x11), kept from the client's messages.</summary>
+    public Inventory Inventory { get; set; }
+    public Inventory SecondInventory { get; set; } = Inventory.Empty(0x11);
 
     /// <summary>Round trip of the last time sync, in milliseconds.</summary>
     public int RoundTrip { get; set; }

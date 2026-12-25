@@ -283,12 +283,12 @@ public sealed partial class GameSession
         Multicast(type, body, origin, p => p.Slot != origin && (filter is null || filter(p)));
 
     /// <summary>Sends to every player that passes <paramref name="filter"/>, the origin's player included.</summary>
-    private void Multicast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool> filter)
+    private void Multicast(ushort type, ReadOnlySpan<byte> body, int origin, Func<Player, bool> filter, bool toLeaving = false)
     {
         var message = GameMessage.Create(type, body, origin);
         foreach (var p in Players)
         {
-            if (p.IsReady && filter(p))
+            if ((p.IsReady || toLeaving && p.State == PlayerState.Leaving) && filter(p))
             {
                 Send(p, (byte[])message.Clone());
             }

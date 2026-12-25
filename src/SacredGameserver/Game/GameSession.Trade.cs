@@ -14,8 +14,7 @@ public sealed partial class GameSession
 {
     private const ushort TradeMessage = 0x198;
 
-    // Steps: 0x20..0x30 from the clients, the rest the server's answers; 0x2C / 0x2D (the partner's / your
-    // inventory is full) go unused here.
+    // Steps: 0x20..0x30 from the clients, the rest the server's answers.
     private const uint TradeRequest = 0x20;
     private const uint TradeAccept = 0x21;
     private const uint TradeCancel = 0x22;
@@ -28,6 +27,8 @@ public sealed partial class GameSession
     private const uint TradeYouAccepted = 0x29;
     private const uint TradeOfferOpen = 0x2A;
     private const uint TradeYouOpen = 0x2B;
+    private const uint TradePartnerFull = 0x2C;
+    private const uint TradeYouFull = 0x2D;
     private const uint TradeRecheck = 0x2E;
     private const uint TradeDone = 0x2F;
     private const uint TradeExit = 0x30;
@@ -112,11 +113,11 @@ public sealed partial class GameSession
                 }
                 var grid = body[(12 + listed * 4)..];
                 grid[..Math.Min(grid.Length, Trade.GridSize)].CopyTo(s.Grid);
-                // The original checks that the partner's inventory takes the items (0x45C010); this server keeps no
-                // inventories, so they always fit. A new offer cancels the partner's acceptance.
-                p.State = TradeState.Trading;
-                SendTradeStep(sender, slot, TradeOfferOpen);
-                SendTradeStep(partner, sender.Slot, TradeYouOpen);
+                // A new offer cancels the partner's acceptance.
+                var takes = CanTake(partner, s);
+                p.State = takes ? TradeState.Trading : TradeState.CannotTake;
+                SendTradeStep(sender, slot, takes ? TradeOfferOpen : TradePartnerFull);
+                SendTradeStep(partner, sender.Slot, takes ? TradeYouOpen : TradeYouFull);
                 RelayTrade(partner, body, sender.Slot);
                 break;
             }
@@ -148,14 +149,22 @@ public sealed partial class GameSession
                 break;
 
             case TradeRecheck when s.State is TradeState.Accepted or TradeState.Trading or TradeState.CannotTake:
-                // The partner's items always fit (see TradeItems).
-                if (s.State == TradeState.CannotTake)
+                if (!CanTake(sender, p))
+                {
+                    s.State = TradeState.CannotTake;
+                }
+                else if (s.State == TradeState.CannotTake)
                 {
                     s.State = TradeState.Trading;
                 }
-                var accepted = s.State == TradeState.Accepted;
-                SendTradeStep(sender, slot, accepted ? TradeYouAccepted : TradeYouOpen);
-                SendTradeStep(partner, sender.Slot, accepted ? TradeOfferAccepted : TradeOfferOpen);
+                var (own, others) = s.State switch
+                {
+                    TradeState.CannotTake => (TradeYouFull, TradePartnerFull),
+                    TradeState.Accepted => (TradeYouAccepted, TradeOfferAccepted),
+                    _ => (TradeYouOpen, TradeOfferOpen),
+                };
+                SendTradeStep(sender, slot, own);
+                SendTradeStep(partner, sender.Slot, others);
                 break;
 
             case TradeExit when s.State is TradeState.Accepted or TradeState.Trading or TradeState.CannotTake:
@@ -169,6 +178,22 @@ public sealed partial class GameSession
                 Log.Debug($"{sender}: trade step 0x{step:X2} with {partner} ignored ({s.State}, {p.State})");
                 break;
         }
+    }
+
+    /// <summary>
+    /// Whether a player's main inventory takes all the items of an offer at once (0x45C010). The original tries it
+    /// on the inventory itself, so every item that finds a place ends up carried and out of its owner's inventory.
+    /// </summary>
+    private bool CanTake(Player player, Trade offer)
+    {
+        var fitted = new List<int>();
+        var fits = player.Inventory.Fits(
+            offer.Items.Where(_world.Contains).Select(r => (r, _world.TypeOf(r) ?? 0)).ToList(), fitted);
+        foreach (var item in fitted)
+        {
+            Carry(item, 0);
+        }
+        return fits;
     }
 
     /// <summary>

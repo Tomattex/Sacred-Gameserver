@@ -15,15 +15,16 @@ Early. What works:
 - TinCat transport, message packing (zlib and XOR-chained blocks) and checksums, byte-compatible with the original
 - Joining: version check, data-file verification, session password, host selection and host transfer, player list
 - Time sync, object ref and trigger allocation, chat (public, team, private, system), kicks
-- Objects: the last create and update of every object are kept; creates go to the players that don't have the
-  object, updates to those that do; a leaving player's hero, worn and stored items and objects nobody else is near
-  are destroyed, the rest go to the host
+- Objects: the server keeps a copy of every object and writes it as the original does; players get the objects of
+  the sectors they have loaded, not what others carry in their inventories; only an object's owner updates it; a
+  leaving player's hero, worn and stored items and objects nobody else is near are destroyed, the rest go to the host
 - Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
 - Relayed messages go to the players the original sends them to: by the sectors they have loaded, the objects they
   have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
   host handover, ignoring a player's chat) are answered here
 - Parties: joining, invitations, leaving, the leader; party messages reach the members
-- Trades between players, run by the server as the original does: requests, offers, acceptance, the result
+- Trades between players, run by the server as the original does: requests, offers, whether they fit the
+  partner's inventory, acceptance, the result
 - Triggers: their state machine, and doors and chests switching theirs for the players far from them
 - The world state a player entering the world gets, rebuilt from the uploads and the trigger messages since
 - Kills and pickups: region kill counters, and the quests' lists of creatures to hunt and items to collect with
@@ -37,14 +38,11 @@ Early. What works:
 
 Not yet:
 
-- The original's own object model: it rebuilds every object and serializes it with its own changes (a few
-  flag bytes, applied FX updates) and leaves some objects out for some players by flags and ownership read from
-  that copy; this server passes on the data the owner sent, to every player in the world.
+- What the original simulates by itself: its copies of walking creatures and moving items advance between messages
 - Part of the world state: the quest manager's 0x1CD
 - Closed Net with a real client: loading and saving the characters (`--closed-net`) is checked against the
   client's own savegames, not yet in a game
-- The item checks: whether a trade's items fit the partner's inventory, and CheckItem (the original recomputes
-  placed and traded items from their definitions)
+- CheckItem: the original recomputes placed and traded items from their definitions
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,
 leaving) are compared message by message against the original `gameserver.exe` (`VanillaTests`, see

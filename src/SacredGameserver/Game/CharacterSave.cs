@@ -116,8 +116,7 @@ public sealed class CharacterSave
         var first = BinaryPrimitives.ReadInt32LittleEndian(body);
         switch (type)
         {
-            case InventoryUpload when first == _slot || first == SecondInventory:
-                var uploaded = new Inventory(body[4..].ToArray());
+            case InventoryUpload when (first == _slot || first == SecondInventory) && Inventory.Parse(body[4..]) is { } uploaded:
                 foreach (var item in uploaded.Items())
                 {
                     _itemTypes[item] = uploaded.TypeOf(item)!.Value;

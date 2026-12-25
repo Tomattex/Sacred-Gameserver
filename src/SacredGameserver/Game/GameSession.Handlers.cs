@@ -144,9 +144,12 @@ public sealed partial class GameSession
             case 0x1B9 when body.Length >= 4 && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)):
                 _worldState.Apply(message.Type, body);
                 break;
-            case InventoryUpload or InventoryFlags or FreeRefs:
-                // The original keeps a player's inventory to itself (0x4C5D3E, 0x4C5DF0) and only checks the free
-                // ref list (0x4C82C9); none of them goes to the other players.
+            case InventoryUpload:
+                OnInventoryUpload(player, body);
+                return;
+            case InventoryFlags or FreeRefs:
+                // The original keeps an inventory's flags to itself (0x4C5DF0) and only checks the free ref list
+                // (0x4C82C9); neither goes to the other players.
                 return;
             case 0x006 or 0x007 when body.Length >= 4:
                 OnIgnoreChat(player, message.Type, body);
@@ -195,6 +198,9 @@ public sealed partial class GameSession
             case 0x15B when body.Length >= 1:
                 OnHostHandover(player, body);
                 return;
+            case 0x11C when IsLiveObject(body.Length < 4 ? 0 : BinaryPrimitives.ReadInt32LittleEndian(body)):
+                _world.Change(message.Type, body);
+                break;
             case 0x11E:
                 OnEquip(player, message);
                 return;
@@ -217,7 +223,7 @@ public sealed partial class GameSession
                 OnDestroy(player, message);
                 return;
             case SetItem or DeleteItem:
-                OnInventoryItem(message.Type, body);
+                OnInventoryItem(player, message);
                 return;
             case 0x11D:
                 OnUnequip(player, message);
@@ -324,30 +330,63 @@ public sealed partial class GameSession
             return;
         }
         var origin = OriginOf(player, message);
-        if (WorldCache.IsCreate(message.Type) && IsLiveObject(BinaryPrimitives.ReadInt32LittleEndian(body)))
-        {
-            // A create over a live object takes the old one out of the server's copy first (0x46ADD0).
-            RemoveFromWorldState(BinaryPrimitives.ReadInt32LittleEndian(body));
-        }
-        var type = message.Type is FxUpdate or StatDataUpdate or ObjectChange
-            ? message.Type
-            : _world.Record(player.Slot, message.Type, body);
         var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
+        var live = IsLiveObject(reference);
+        if (WorldCache.IsCreate(message.Type) && live)
+        {
+            if (body.Length >= 8 && _world.TypeOf(reference) == BinaryPrimitives.ReadUInt32LittleEndian(body[4..]))
+            {
+                Log.Debug($"{player}: create of #{reference}, which exists already, dropped");
+                return;
+            }
+            // A create over a live object of another type takes the old one out of the server's copy first (0x46ADD0).
+            RemoveFromWorldState(reference);
+        }
+        if (WorldCache.IsUpdate(message.Type) && live && !MayUpdate(player, message, reference))
+        {
+            Log.Debug($"{player}: invalid update of #{reference}, owned by #{_world.OwnerOf(reference)}");
+            Send(player, WorldCache.DestroyExit, body[..4]);
+            _world.Unknow(reference, player.Slot);
+            if (message.Type == WorldCache.Update)
+            {
+                SendItem(player, reference);
+            }
+            else
+            {
+                SendObject(player, reference);
+            }
+            return;
+        }
+        if (message.Type is FxUpdate or StatDataUpdate or ObjectChange)
+        {
+            _world.Change(message.Type, body);
+            if (live && message.Type != ObjectChange)
+            {
+                Broadcast(message.Type, body, origin, p => p != player && _world.Knows(reference, p.Slot));
+            }
+            return;
+        }
+        var type = _world.Record(player.Slot, message.Type, body);
         switch (type)
         {
             case WorldCache.Create or WorldCache.CreatePos:
                 _worldState.RegisterCreate(type, body);
-                foreach (var p in Players.Where(p => p != player && p.State == PlayerState.InGame && !_world.Knows(reference, p.Slot)))
-                {
-                    Send(p, type, body, origin);
-                    _world.MarkKnown(reference, p.Slot);
-                }
+                UpdateObject(reference);
                 break;
-            case WorldCache.Update or WorldCache.UpdatePos or FxUpdate or StatDataUpdate:
+            case WorldCache.Update or WorldCache.UpdatePos:
                 Broadcast(type, body, origin, p => p != player && _world.Knows(reference, p.Slot));
                 break;
         }
     }
+
+    /// <summary>
+    /// Only an object's owner may update it (0x4CE91D); a creature other than a hero, anyone.
+    /// Another sender is told the object is gone and gets the server's copy of it.
+    /// </summary>
+    private bool MayUpdate(Player player, GameMessage message, int reference) =>
+        _world.OwnerOf(reference) == player.Slot ||
+        reference > 16 && _world.HolderOf(reference) == 0 && ObjectTypes.IsCreature(_world.TypeOf(reference) ?? 0) &&
+        ObjectTypes.IsCreature(WorldCache.DataType(message.Type, message.Body) ?? 0);
 
     /// <summary>
     /// TransferObjects (0x4CDE70), for a player in the world leaving while the host is in the world: its hero's
@@ -534,22 +573,17 @@ public sealed partial class GameSession
         _world.MarkKnown(reference, player.Slot);
     }
 
-    /// <summary>Sends a player who entered a running world every object the others created.</summary>
-    private void SendWorld(Player player)
+    /// <summary>
+    /// Sends one object to a player without its position (0x4CD8D0), a creature's equipment for instance: a create
+    /// if the player doesn't have it yet, otherwise an update, with origin 0.
+    /// </summary>
+    private void SendItem(Player player, int reference)
     {
-        var count = 0;
-        foreach (var (reference, owner, type, body) in _world.Snapshot().ToList())
+        if (_world.PlainBody(reference) is { } body)
         {
-            if (owner == player.Slot)
-            {
-                continue;
-            }
-            var origin = owner is >= 1 and <= 16 && _slots[owner] is not null ? owner : GameMessage.ServerOrigin;
-            Send(player, type, body, origin);
+            Send(player, _world.Knows(reference, player.Slot) ? WorldCache.Update : WorldCache.Create, body);
             _world.MarkKnown(reference, player.Slot);
-            count++;
         }
-        Log.Info($"Sent {count} object messages to {player}");
     }
 
     private void OnChat(Player player, ushort type, ReadOnlySpan<byte> body)
@@ -664,9 +698,12 @@ public sealed partial class GameSession
         }
         else
         {
-            // The original walks every sector and sends the player the objects in it (UpdateSector, 0x4CD040),
-            // then echoes the 0x017 to the player alone.
-            SendWorld(player);
+            // Every object goes to the players that lack it (UpdateSector, 0x4CD040, ref by ref), then the 0x017 back
+            // to the player alone.
+            foreach (var reference in _world.References())
+            {
+                UpdateObject(reference);
+            }
             Send(player, EnteredWorld, [], player.Slot);
         }
     }

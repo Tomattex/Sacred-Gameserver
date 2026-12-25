@@ -349,6 +349,7 @@ public sealed partial class GameSession
             // The hero's player moved (player +0x79); the players far from it hear of it within a second.
             hero.HeroMoved = true;
         }
+        _world.SetMovement(type, body);
         _world.Move(
             reference,
             BinaryPrimitives.ReadInt32LittleEndian(body[offset..]),

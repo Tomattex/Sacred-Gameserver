@@ -121,8 +121,8 @@ public sealed partial class GameSession
             return;
         }
         var item = BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
-        UpdateObject(item, ignoreInventory: true);
         _world.Equip(BinaryPrimitives.ReadInt32LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[4..]), item);
+        UpdateObject(item, ignoreInventory: true);
         PassOn(player, message);
     }
 
@@ -139,30 +139,83 @@ public sealed partial class GameSession
     }
 
     /// <summary>
-    /// 0x13F / 0x13E {u32 item, u32 cell, u32 inventory}: an item is put into / taken out of an inventory (0x4D37F0,
-    /// 0x4D3740): 1..16 a hero's, 0x11 the second one. Put in, it is carried (ethereal). Not passed on; the original
-    /// also runs CheckItem on an item put in.
+    /// 0x122 {u32 id, inventory}: a player's inventory as a whole (0x4C5D3E), its own main one or the second (0x11).
+    /// The items in it are carried, but none becomes held by it.
     /// </summary>
-    private void OnInventoryItem(ushort type, ReadOnlySpan<byte> body)
+    private void OnInventoryUpload(Player player, ReadOnlySpan<byte> body)
     {
+        var id = body.Length < 4 ? 0 : BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (id != player.Slot && id != SecondInventory || Inventory.Parse(body[4..]) is not { } inventory)
+        {
+            Log.Debug($"{player}: inventory #{id} ignored ({body.Length} bytes)");
+            return;
+        }
+        if (id == SecondInventory)
+        {
+            player.SecondInventory = inventory;
+        }
+        else
+        {
+            player.Inventory = inventory;
+        }
+        foreach (var item in inventory.WeaponSetItems().Concat(inventory.Items()).Where(IsLiveObject))
+        {
+            _world.ChangeFlags(item, WorldCache.Ethereal, 1);
+            _world.Move(item, 0, 0, 0, 0);
+        }
+    }
+
+    /// <summary>0x45C5E0: 1..16 is that hero's main inventory, 0x11 the second one of the message's player.</summary>
+    private Inventory? InventoryOf(int id, int origin) =>
+        id == SecondInventory && origin <= 16 ? _slots[origin]?.SecondInventory : id is >= 1 and <= 16 ? _slots[id]?.Inventory : null;
+
+    /// <summary>
+    /// 0x13F / 0x13E {u32 item, u32 cell, u32 inventory}: an item is put into / taken out of an inventory (0x4D37F0,
+    /// 0x4D3740). Not passed on; the original also runs CheckItem on an item put in.
+    /// </summary>
+    private void OnInventoryItem(Player player, GameMessage message)
+    {
+        var body = message.Body;
         if (body.Length < 12)
         {
             return;
         }
         var item = BinaryPrimitives.ReadInt32LittleEndian(body);
-        if (!IsLiveObject(item))
+        var cell = BinaryPrimitives.ReadInt32LittleEndian(body[4..]);
+        var id = BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
+        var inventory = InventoryOf(id, OriginOf(player, message));
+        if (message.Type == SetItem)
         {
+            if (inventory is null || !IsLiveObject(item) || !ObjectTypes.IsInventoryItem(_world.TypeOf(item) ?? 0))
+            {
+                Log.Debug($"{player}: NW_ITEM_SETITEM of #{item} into inventory #{id} ignored");
+            }
+            else if (inventory.Place(cell, item, _world.TypeOf(item)!.Value))
+            {
+                Carry(item, id);
+            }
+            else
+            {
+                Log.Debug($"{player}: #{item} doesn't fit in cell {cell} of inventory #{id}");
+            }
             return;
         }
-        if (type == SetItem)
-        {
-            _world.ChangeFlags(item, WorldCache.Ethereal, 1);
-            _world.SetHolder(item, BinaryPrimitives.ReadInt32LittleEndian(body[8..]));
-        }
-        else
+        if (IsLiveObject(item))
         {
             _world.SetHolder(item, 0);
         }
+        if (inventory?.Remove(cell) is { } removed and not 0)
+        {
+            _world.SetHolder(removed, 0);
+        }
+    }
+
+    /// <summary>An item placed in an inventory (0x4594B0) is held by it, ethereal and nowhere.</summary>
+    private void Carry(int item, int holder)
+    {
+        _world.SetHolder(item, holder);
+        _world.ChangeFlags(item, WorldCache.Ethereal, (_world.Flags(item) & SentEverywhere) != 0 ? 1u : 0x40001u);
+        _world.Move(item, 0, 0, 0, 0);
     }
 
     /// <summary>0x15E / 0x160 {u32 rider, u32 mount}: a hero's mount goes to the players that lack it first (0x4C6A20).</summary>
@@ -200,6 +253,10 @@ public sealed partial class GameSession
             return;
         }
         _world.ChangeFlags(reference, 0, WorldCache.Ethereal);
+        if (_world.HolderOf(reference) is >= 1 and <= 16 and var holder)
+        {
+            _slots[holder]?.Inventory.RemoveItem(reference);
+        }
         _world.SetHolder(reference, 0);
         _world.Move(reference,
             BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
@@ -527,7 +584,7 @@ public sealed partial class GameSession
         var type = force166 || ObjectTypes.IsHero(_world.TypeOf(reference) ?? 0) ? WorldCache.Destroy : WorldCache.DestroyExit;
         if (owner >= 1)
         {
-            Multicast(type, BitConverter.GetBytes(reference), 0, p => p.Slot != owner && _world.Knows(reference, p.Slot));
+            Multicast(type, BitConverter.GetBytes(reference), 0, p => p.Slot != owner && _world.Knows(reference, p.Slot), toLeaving: true);
         }
         RemoveFromWorldState(reference);
         _world.Remove(reference);

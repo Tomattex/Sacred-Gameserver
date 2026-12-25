@@ -27,6 +27,9 @@ public sealed class Inventory
     private const int Lists = 0x1154;
     private const ushort Changed = 0x10;
 
+    private const int DefaultWidth = 20;
+    private const int DefaultHeight = 8;
+
     private byte[] _data;
 
     public Inventory(byte[] data)
@@ -35,6 +38,27 @@ public sealed class Inventory
     }
 
     public byte[] Data => _data;
+
+    /// <summary>The empty inventory the original starts every slot with (0x45CA20).</summary>
+    public static Inventory Empty(int id)
+    {
+        var data = new byte[Lists + 8];
+        BinaryPrimitives.WriteUInt16LittleEndian(data, (ushort)id);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(8), DefaultWidth);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(10), DefaultHeight);
+        return new Inventory(data);
+    }
+
+    /// <summary>An uploaded inventory (0x122); null if it is cut short or its grid has more than the 256 cells.</summary>
+    public static Inventory? Parse(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < Lists + 8)
+        {
+            return null;
+        }
+        var inventory = new Inventory(data.ToArray());
+        return inventory.Width * inventory.Height is > 0 and <= Cells ? inventory : null;
+    }
 
     private int Width => BinaryPrimitives.ReadUInt16LittleEndian(_data.AsSpan(8));
     private int Height => BinaryPrimitives.ReadUInt16LittleEndian(_data.AsSpan(10));
@@ -87,13 +111,52 @@ public sealed class Inventory
 
     public void SetFlags(ushort flags) => Flags = flags;
 
-    /// <summary>0x13F: the item goes to the cell (0x4594B0) if all the cells it covers are free.</summary>
-    public bool Place(int position, int reference, uint type)
+    /// <summary>
+    /// Whether the items all fit at once (0x45C010): each in turn takes the first free place, column by column
+    /// (0x459BD0), up to the first that finds none. The grid stays as it was. <paramref name="fitted"/> gets the
+    /// items that found a place.
+    /// </summary>
+    public bool Fits(IEnumerable<(int Reference, uint Type)> items, List<int> fitted)
     {
-        var (w, h) = ItemSizes.Of(type);
-        var x0 = position % Width;
-        var y0 = position / Width;
-        if (position is < 0 or >= Cells || x0 + w > Width || y0 + h > Height)
+        var data = (byte[])_data.Clone();
+        try
+        {
+            foreach (var (reference, type) in items)
+            {
+                var (w, h) = ItemSizes.Of(type);
+                if (FindFree(w, h) is not { } position)
+                {
+                    return false;
+                }
+                Place(position, reference, type);
+                fitted.Add(reference);
+            }
+            return true;
+        }
+        finally
+        {
+            _data = data;
+        }
+    }
+
+    private int? FindFree(int w, int h)
+    {
+        for (var x = 0; x < Width; x++)
+        {
+            for (var y = 0; y < Height; y++)
+            {
+                if (IsFree(x, y, w, h))
+                {
+                    return y * Width + x;
+                }
+            }
+        }
+        return null;
+    }
+
+    private bool IsFree(int x0, int y0, int w, int h)
+    {
+        if (x0 + w > Width || y0 + h > Height)
         {
             return false;
         }
@@ -107,6 +170,19 @@ public sealed class Inventory
                 }
             }
         }
+        return true;
+    }
+
+    /// <summary>0x13F: the item goes to the cell (0x4594B0) if all the cells it covers are free.</summary>
+    public bool Place(int position, int reference, uint type)
+    {
+        var (w, h) = ItemSizes.Of(type);
+        if (position is < 0 or >= Cells || !IsFree(position % Width, position / Width, w, h))
+        {
+            return false;
+        }
+        var x0 = position % Width;
+        var y0 = position / Width;
         Flags |= Changed;
         for (var y = y0; y < y0 + h; y++)
         {
@@ -131,17 +207,35 @@ public sealed class Inventory
         return true;
     }
 
-    /// <summary>0x13E: the item covering the cell leaves the grid (0x459790).</summary>
-    public void Remove(int position)
+    /// <summary>An item leaves the grid wherever it is (0x459830).</summary>
+    public void RemoveItem(int reference)
+    {
+        for (var i = 0; reference != 0 && i < Width * Height; i++)
+        {
+            if (BinaryPrimitives.ReadInt32LittleEndian(Cell(i)) == reference)
+            {
+                Remove(i);
+                return;
+            }
+        }
+    }
+
+    /// <summary>0x13E: the item covering the cell leaves the grid (0x459790). Returns its ref, 0 for none.</summary>
+    public int Remove(int position)
     {
         if (position is < 0 or >= Cells || Width == 0)
         {
-            return;
+            return 0;
         }
         Flags |= Changed;
         var c = Cell(position);
         var anchor = BinaryPrimitives.ReadInt32LittleEndian(c) == 0 && (c[4] & 1) != 0 ? c[6] * Width + c[5] : position;
+        if (anchor >= Cells)
+        {
+            return 0;
+        }
         var a = Cell(anchor);
+        var reference = BinaryPrimitives.ReadInt32LittleEndian(a);
         int w = a[5], h = a[6];
         var x0 = anchor % Width;
         var y0 = anchor / Width;
@@ -152,6 +246,7 @@ public sealed class Inventory
                 Cell(y * Width + x).Clear();
             }
         }
+        return reference;
     }
 
     /// <summary>0x12B / 0x12C: the item of a weapon set's hand (0 left, 1 right).</summary>

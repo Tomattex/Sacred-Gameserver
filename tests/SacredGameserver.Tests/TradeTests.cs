@@ -88,6 +88,43 @@ public class TradeTests
     }
 
     [Fact]
+    public async Task AnOfferThatDoesNotFitSaysSo()
+    {
+        var (server, host, joiner) = await InWorldAsync();
+        await using var _ = server;
+        await using var h = host;
+        await using var j = joiner;
+        // Swords of 2 x 4 cells: 20 fill the joiner's 20 x 8 grid.
+        var items = Enumerable.Range(0x100, 21).ToArray();
+        foreach (var item in items)
+        {
+            await host.SendAsync(GameMessage.Create(0x16E, Carried(item, 1779), 1, 1));
+        }
+        await host.SendAsync(GameMessage.Create(0x198, Step(2, 0x20), 1, 1));
+        await NextTradeAsync(joiner, 0x20);
+        await joiner.SendAsync(GameMessage.Create(0x198, Step(1, 0x21), 2, 2));
+        await NextTradeAsync(host, 0x25);
+
+        await host.SendAsync(GameMessage.Create(0x198, Step(2, 0x26, [21, .. items]), 1, 1));
+        await NextTradeAsync(host, 0x2C);
+        await NextTradeAsync(joiner, 0x2D);
+        await host.SendAsync(GameMessage.Create(0x198, Step(2, 0x26, [20, .. items[..20]]), 1, 1));
+        await NextTradeAsync(host, 0x2A);
+        await NextTradeAsync(joiner, 0x2B);
+
+        // The joiner puts one of its own in the first cell and asks again.
+        await joiner.SendAsync(GameMessage.Create(0x16E, Carried(0x200, 1757), 2, 2));
+        await joiner.SendAsync(GameMessage.Create(0x13F, [.. BitConverter.GetBytes(0x200), .. new byte[4], .. BitConverter.GetBytes(2)], 2, 2));
+        await joiner.SendAsync(GameMessage.Create(0x198, Step(1, 0x2E), 2, 2));
+        await NextTradeAsync(joiner, 0x2D);
+        await NextTradeAsync(host, 0x2C);
+        await joiner.SendAsync(GameMessage.Create(0x13E, [.. BitConverter.GetBytes(0x200), .. new byte[4], .. BitConverter.GetBytes(2)], 2, 2));
+        await joiner.SendAsync(GameMessage.Create(0x198, Step(1, 0x2E), 2, 2));
+        await NextTradeAsync(joiner, 0x2B);
+        await NextTradeAsync(host, 0x2A);
+    }
+
+    [Fact]
     public async Task AnInvalidPartnerOrALeavingOneClosesTheTrade()
     {
         var (server, host, joiner) = await InWorldAsync();

@@ -27,6 +27,13 @@ public class SectorTests
         return body;
     }
 
+    /// <summary>A 0x16E body of a carried (ethereal) object, which is nowhere.</summary>
+    internal static byte[] Carried(int reference, int type)
+    {
+        var body = CreatePos(reference, type, 0, WorldCache.Ethereal, 0, 0);
+        return [.. body[..8], .. body[24..]];
+    }
+
     internal static byte[] SectorChange(int current, int previous, int[] entered, int[] left, int freeRefs = 2000)
     {
         var body = new byte[0x3E];
@@ -59,7 +66,7 @@ public class SectorTests
         await using var host = await JoinAsync(server, "Host");
         await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
         await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x20, 50, 100), 1, 1));
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x21, 50, 100, flags: 2), 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.Create, Carried(0x21, 50), 1, 1));
         await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x22, 50, 300), 1, 1));
         await host.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [100, 101], []), 1, 1));
 
@@ -176,7 +183,6 @@ public class SectorTests
         await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x20, 50, 100, WorldCache.SectorBound), 1, 1));
         await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x21, 50, 300, WorldCache.SectorBound), 1, 1));
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
-        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
 
         // The host walks away from sector 100 and drops its monster; the joiner has the sector loaded and gets it.
         await host.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(200, 100, [200], [100]), 1, 1));
@@ -185,10 +191,12 @@ public class SectorTests
         Assert.Equal(0x20, BinaryPrimitives.ReadInt32LittleEndian(owner.Body));
         Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(owner.Body[4..]));
 
-        // Nobody has sector 300 loaded: that one is destroyed for those who have it.
+        // Nobody has sector 300 loaded: that one is destroyed, and the joiner, who never had it, doesn't get it there.
         await host.SendAsync(GameMessage.Create(MessageType.ObjectUnloaded, BitConverter.GetBytes(0x21), 1, 1));
-        var destroy = (await joiner.ReceiveUntilAsync(WorldCache.DestroyExit)).Last();
-        Assert.Equal(0x21, BinaryPrimitives.ReadInt32LittleEndian(destroy.Body));
+        await host.SendAsync(GameMessage.Create(MessageType.TimeSync, new byte[16], 1, 1));
+        await host.ReceiveUntilAsync(MessageType.TimeSyncReply);
+        await joiner.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(300, 100, [300], []), 2, 2));
+        Assert.DoesNotContain(await joiner.ReceiveUntilAsync(MessageType.SectorChange), m => m.Type is WorldCache.CreatePos or WorldCache.UpdatePos);
     }
 
     [Fact]

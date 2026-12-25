@@ -209,9 +209,15 @@ i32 y, u8 layer`, so it carries the position also in the variants without one. F
 An update for an object the server doesn't know is turned into the matching create ("Changed the
 OBJECT_UPDATE/POS to CREATE/_POS"). What happens next (`0x4C4D07`):
 
-- `0x16E`, `0x16F`: `UpdateSector` (`0x4CD040`) serializes the server's copy for every player in the world that
-  doesn't have it, as `0x16E` / `0x16F` (with a position when the object has one). It leaves out some objects
-  for some players by the object's flags and owner.
+- `0x16E`, `0x16F`: a create of an object that exists with the same type is dropped; one of another type replaces
+  it. `UpdateSector` (`0x4CD040`) then serializes the server's copy, with origin 0, as `0x16F`, or `0x16E` when its
+  position is 0, for the players in the world that don't have it: those with its sector loaded (all, for a carried
+  object), its owner, and everyone if it has flag 0x800 or none of 0x90000000. An item in a hero's inventory goes
+  only to that hero's player, one in the second inventory to its owner, a hero to nobody before its `0x00F`.
+  `UpdateSector` also runs for every object when a player enters the world (`0x017`), after each `0x148` and when
+  someone leaves; a creature walking into a loaded sector is sent by the next of these.
+- `0x169`, `0x16B`, `0x16C` from a player that doesn't own the object (`0x4CE91D`) are refused, unless it is a
+  creature other than a hero: the sender gets `0x167 {ref}` and the server's copy anew.
 - `0x16C`, `0x169`, `0x11A`, `0x11B`: broadcast mode 6, the players that have the object.
 - `0x16D`, `0x16B`, `0x14B`: only the server's copy changes.
 
@@ -243,8 +249,23 @@ that have that hero but the old one's; an inactive one is destroyed; with no her
 masterless. In the original, destroying an inactive one shifts the list under its loop, so the mercenary after it
 is skipped; this server hands every one on.
 
-The server's copy is a real object, serialized by its own code: it differs from what the owner sent in a few
-bytes (flags, applied `0x11A` updates). This server keeps the owner's last message instead.
+The server's copy is a real object, serialized by its own code (cObject `0x417A90`, cObject3D `0x418E30`, items
+`0x41E170`, creatures `0x436534`). This server keeps the data of the last create or update and applies what the
+original's reader and later messages change; what a joining player gets is byte-identical but for what the original
+animates by itself (walking creatures, items in motion). Offsets in the data:
+
+- +12 flags: 0x4001230 are the server's own (never taken from a client), 0x10000 is never sent; 0x400000 is set on
+  reading an object that isn't ethereal; a `0x16F` clears 0x2. `0x11E` sets 0x1400 on the item, `0x11D` clears them.
+- +31 trigger table entry; +36 the owner, taken from creates only (0: the sender).
+- cObject3D from +41 (`0xF00DFACE`): +65 facing, set to (1, 0, 0) by `0x11E`; +105 gets bit 4 on reading, loses it
+  with `0x11E`.
+- Items: +121 `0xBAADC0DE`, u16 n, n + 1 records of 130 bytes, u32 the inventory that holds the item (1..16 a
+  hero's, 0x11 the second; larger ones count as 0; the server always sends 0), `0xBAADC0DE`.
+- Creatures: +121 `0xC0DEF00D`, +125 equipment, +201 71 bytes of fields (creature +0x1F0..+0x2CC), +272 0xAD bytes of
+  movement (+0x2ED), +445 the sheet (heroes: `0xDEADBEEF`), and in the last 10 bytes the rider (+0x570). The server
+  keeps its own bits 0x44000000 at +205, 0xE2009C at +217 and 0x2BF7 at +250.
+- `0x11A {u32 ref, u32 type, u32 0xC0DEF00D, ...}` carries the 71 bytes, `0x11B` a hero's sheet, `0x11C {u32 ref, u32
+  time, u32 flags}` the time left at +221 and the flags, `0x161` / `0x163` the movement.
 
 ### Sectors
 
@@ -267,7 +288,7 @@ For each entered sector the server sends the player its objects (`0x4CD4E0`, by 
 those the player doesn't have, `0x169` for the others, with origin 0. It skips the player's own hero, heroes of
 players not in the world, ethereal and destroyed objects and objects whose owner is gone. A creature's equipped
 items are sent along, and a creature far from its owner's hero (over 3000) and near the player's (under 1500)
-is handed to the player (`0x4D6950`); this server does neither. Then it echoes `0x148` with the current and
+is handed to the player (`0x4D6950`) unless its owner rides it. Then it echoes `0x148` with the current and
 previous sector and the left list zeroed and the flags filled in. The loading client waits for this echo.
 
 The player that simulates a sector: if nobody simulates the current sector, the player does and gets `0x020`
@@ -435,8 +456,10 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
 
   A player leaving the game closes the trade of a partner trading with it (`{leaver, 0x31}`). Items change hands
   afterwards: the giving client has the server send each item to the partner (`0x19C`), the receiving one asks for
-  it (`0x172`) and places it (`0x13F`); gold travels in the hero's own update. This server keeps no inventories:
-  offered items always fit (state 4, `0x2C` and `0x2D` never happen), and it runs no CheckItem.
+  it (`0x172`) and places it (`0x13F`); gold travels in the hero's own update. Whether P's inventory takes the items
+  (`0x45C010`): each in turn is put into the first free place of P's main grid, column by column, on a copy; one that
+  finds none ends it. Every item that found a place ends up ethereal and in no inventory. This server runs no
+  CheckItem.
 - World state: while loading, a client uploads `0x1B2`, `0x1B4`, `0x1B3` and `0x1B1` (quests, triggers and more,
   up to a megabyte each; `0x4CF6B0`, `0x4CFD50`, `0x4D0410`, `0x4D0AE0`). The server takes any client's, each
   time, into its own state and passes nothing on. A client entering the world asks for the state with `0x1B5`
@@ -558,9 +581,8 @@ The original has no switch for them; this server skips them with `--insecure`.
   Kicked (`0x4D6AC0`): the player is sent `0x157 {u32 reason}` and its connection is closed (the original closes
   it before the `0x157` goes out), the others get `0x150 {reason}`; the message goes no further.
 - Destroying an item a hero wears kicks the hero's player with reason 14 (`0x4C4D86`, see Objects).
-- Not implemented here: items set with `0x13F` and traded are recomputed from their definition (CheckItem `0x40F840`), and changed ones
-  repaired or made ethereal; updates from a player that doesn't own the object are refused unless it is a
-  creature (`0x4CE91D`).
+- Not implemented here: items set with `0x13F` and traded are recomputed from their definition (CheckItem
+  `0x40F840`), and changed ones repaired or made ethereal.
 
 ### Broadcast modes
 

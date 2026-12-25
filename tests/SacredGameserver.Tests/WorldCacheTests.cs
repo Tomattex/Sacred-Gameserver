@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using SacredGameserver.Game;
 
 namespace SacredGameserver.Tests;
@@ -11,22 +12,6 @@ public class WorldCacheTests
         BitConverter.GetBytes(type).CopyTo(body, 4);
         body[8] = extra;
         return body;
-    }
-
-    [Fact]
-    public void SnapshotHasCreateThenLatestUpdate()
-    {
-        var world = new WorldCache();
-        world.Record(1, WorldCache.CreatePos, Body(100, 7));
-        world.Record(1, WorldCache.UpdatePos, Body(100, 7, 1));
-        world.Record(2, WorldCache.UpdatePos, Body(100, 7, 2));
-
-        var snapshot = world.Snapshot().ToList();
-        Assert.Equal(2, snapshot.Count);
-        Assert.Equal(WorldCache.CreatePos, snapshot[0].Type);
-        Assert.Equal(WorldCache.UpdatePos, snapshot[1].Type);
-        Assert.Equal(2, snapshot[1].Body[8]);
-        Assert.Equal(2, snapshot[1].Owner);
     }
 
     [Fact]
@@ -53,12 +38,86 @@ public class WorldCacheTests
         Assert.Equal(0, world.EquippedBy(301));
         world.Equip(2, 1, 301);
         Assert.Equal(2, world.EquippedBy(301));
-        world.Record(2, WorldCache.Create, Body(2, 1));
-        Assert.Equal(301, world.EquipmentOf(2)[1]);
         world.Unequip(2, 1, 999);
         Assert.Equal(301, world.EquipmentOf(2)[1]);
         world.Unequip(2, 1, 0);
         Assert.Equal(0, world.EquippedBy(301));
+    }
+
+    /// <summary>An item's network data: header, 3D part, no modifiers, the base record, the inventory that holds it.</summary>
+    private static byte[] Item(int reference, int type, uint flags, int owner, int holder, ushort message = WorldCache.Create)
+    {
+        var data = new byte[127 + 130 + 8];
+        var d = data.AsSpan();
+        BinaryPrimitives.WriteUInt32LittleEndian(d, 0xFEEDF00D);
+        BinaryPrimitives.WriteInt32LittleEndian(d[4..], reference);
+        BinaryPrimitives.WriteInt32LittleEndian(d[8..], type);
+        BinaryPrimitives.WriteUInt32LittleEndian(d[12..], flags);
+        d[36] = (byte)owner;
+        BinaryPrimitives.WriteUInt32LittleEndian(d[41..], 0xF00DFACE);
+        BinaryPrimitives.WriteUInt32LittleEndian(d[121..], 0xBAADC0DE);
+        BinaryPrimitives.WriteInt32LittleEndian(d[257..], holder);
+        BinaryPrimitives.WriteUInt32LittleEndian(d[261..], 0xBAADC0DE);
+        return [.. BitConverter.GetBytes(reference), .. BitConverter.GetBytes(type),
+            .. new byte[WorldCache.HasPosition(message) ? 16 : 0], .. data];
+    }
+
+    [Fact]
+    public void ObjectsAreWrittenAsTheOriginalDoes()
+    {
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, Item(300, 1757, 0x212, owner: 3, holder: 5));
+        // The owner and the inventory come from the data; a client can't mark an object as destroyed.
+        Assert.Equal(3, world.OwnerOf(300));
+        Assert.Equal(5, world.HolderOf(300));
+        Assert.Equal(0u, world.Flags(300)!.Value & WorldCache.Destroyed);
+
+        world.SetOwner(300, 2);
+        var body = world.PlainBody(300)!.AsSpan(8);
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(body[12..]));
+        Assert.Equal(2, body[36]);
+        Assert.Equal(4, body[105]);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(body[257..]));
+
+        // A _POS create puts the object in the world whatever its flags say.
+        world.Record(1, WorldCache.CreatePos, Item(301, 1757, 2, owner: 0, holder: 99, WorldCache.CreatePos));
+        Assert.Equal(1, world.OwnerOf(301));
+        Assert.Equal(0, world.HolderOf(301));
+        Assert.Equal(0x400000u, BinaryPrimitives.ReadUInt32LittleEndian(world.PlainBody(301).AsSpan(8 + 12)));
+    }
+
+    [Fact]
+    public void PartialUpdatesChangeTheCreaturesCopy()
+    {
+        var data = new byte[533];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), 400);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), 261);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(41), 0xF00DFACE);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(121), 0xC0DEF00D);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(125 + 4), 77);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(523), 9);
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, [.. BitConverter.GetBytes(400), .. BitConverter.GetBytes(261), .. data]);
+        Assert.Equal(77, world.EquipmentOf(400)[1]);
+        Assert.Equal((9, false), world.RiderOf(400));
+
+        var change = new byte[12 + 71];
+        BinaryPrimitives.WriteInt32LittleEndian(change, 400);
+        change.AsSpan(12).Fill(0xFF);
+        BinaryPrimitives.WriteInt32LittleEndian(change.AsSpan(12 + 20), 160000);
+        BinaryPrimitives.WriteInt32LittleEndian(change.AsSpan(12 + 32), 6);
+        world.Change(0x11A, change);
+        world.Unequip(400, 1, 0);
+        var body = world.PlainBody(400)!.AsSpan(8);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(body[129..]));
+        Assert.Equal(160000, BinaryPrimitives.ReadInt32LittleEndian(body[221..]));
+        Assert.Equal(6, world.MasterOf(400));
+        // Bits the original keeps from its own copy.
+        Assert.Equal(~0x44000000u, BinaryPrimitives.ReadUInt32LittleEndian(body[205..]));
+        Assert.Equal(~0xE2009Cu, BinaryPrimitives.ReadUInt32LittleEndian(body[217..]));
+        Assert.Equal(0xD408, BinaryPrimitives.ReadUInt16LittleEndian(body[250..]));
+        Assert.Equal(0, body[272]);
     }
 
     [Fact]
@@ -67,6 +126,6 @@ public class WorldCacheTests
         var world = new WorldCache();
         world.Record(1, WorldCache.Create, Body(42, 1));
         world.Record(1, WorldCache.Destroy, Body(42, 1));
-        Assert.Empty(world.Snapshot());
+        Assert.Equal(0, world.Count);
     }
 }

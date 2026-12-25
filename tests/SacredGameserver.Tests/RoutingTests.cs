@@ -29,6 +29,14 @@ public class RoutingTests
         return client;
     }
 
+    /// <summary>The player's hero enters the world: its create, then 0x00F, which every player hears of.</summary>
+    private static async Task HeroAsync(FakeClient client, int slot, int x = 1000)
+    {
+        await client.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(slot, 3, 100, x: x), slot, slot));
+        await client.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], slot, slot));
+        await client.ReceiveUntilAsync(MessageType.PlayerList);
+    }
+
     /// <summary>0x163 {u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}.</summary>
     private static byte[] MoveUpdate(int reference, int sector)
     {
@@ -68,7 +76,9 @@ public class RoutingTests
         await using var host = await EnterAsync(server, 1, 100);
         await using var near = await EnterAsync(server, 2, 100);
         await using var far = await EnterAsync(server, 3, 300);
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
+        await HeroAsync(near, 2);
+        await HeroAsync(far, 3);
+        await HeroAsync(host, 1);
         await far.ReceiveUntilAsync(WorldCache.CreatePos);
 
         await host.SendAsync(GameMessage.Create(0x163, MoveUpdate(1, 100), 1, 1));
@@ -145,8 +155,8 @@ public class RoutingTests
         await using var server = await TestServer.StartAsync(new ServerOptions());
         await using var host = await EnterAsync(server, 1, 100);
         await using var joiner = await EnterAsync(server, 2, 100);
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
-        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        await HeroAsync(host, 1);
+        await HeroAsync(joiner, 2);
         foreach (var item in new[] { 0x40, 0x41, 0x42 })
         {
             await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(item, item == 0x42 ? 1700 : 1757, 100), 1, 1));
@@ -192,13 +202,12 @@ public class RoutingTests
         await using var server = await TestServer.StartAsync(new ServerOptions());
         await using var host = await EnterAsync(server, 1, 100);
         await using var joiner = await EnterAsync(server, 2, 100);
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100, x: 10000), 1, 1));
-        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100, x: 1200), 2, 2));
+        await HeroAsync(host, 1, x: 10000);
+        await HeroAsync(joiner, 2, x: 1200);
         foreach (var (creature, x) in new[] { (0x20, 1000), (0x21, 9500), (0x22, 1000) })
         {
             await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(creature, 50, 100, x: x), 1, 1));
         }
-        await host.ReceiveUntilAsync(WorldCache.CreatePos);
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
@@ -232,13 +241,12 @@ public class RoutingTests
         await using var server = await TestServer.StartAsync(new ServerOptions());
         await using var host = await EnterAsync(server, 1, 100);
         await using var joiner = await EnterAsync(server, 2, 100);
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
-        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        await HeroAsync(host, 1);
+        await HeroAsync(joiner, 2);
         foreach (var item in new[] { 0x40, 0x41 })
         {
             await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(item, 1757, 100), 1, 1));
         }
-        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
         await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
 
@@ -267,8 +275,10 @@ public class RoutingTests
         await using var joiner = await EnterAsync(server, 2, 100);
         await joiner.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [300], []), 2, 2));
         await joiner.ReceiveUntilAsync(MessageType.SectorChange);
-        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
-        // Worn, in the inventory, bound to a sector only the joiner has, bound to one the host has too.
+        await HeroAsync(host, 1);
+        await HeroAsync(joiner, 2);
+        // Worn, in the inventory, bound to a sector only the joiner has (the host never gets that one), bound to one
+        // the host has too.
         await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x50, 1757, 100), 2, 2));
         await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x51, 1757, 100), 2, 2));
         await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x52, 50, 300, WorldCache.SectorBound), 2, 2));
@@ -287,7 +297,7 @@ public class RoutingTests
         var told = (await host.ReceiveUntilAsync(MessageType.PlayerLeft))
             .Where(m => m.Type is 0x166 or 0x167 or 0x171 or 0x150)
             .Select(m => $"{m.Type:X3} {BinaryPrimitives.ReadInt32LittleEndian(m.Body):X}");
-        Assert.Equal(["167 50", "166 2", "167 51", "167 52", "171 53", "150 0"], told);
+        Assert.Equal(["167 50", "166 2", "167 51", "171 53", "150 0"], told);
     }
 
     [Fact]
@@ -330,9 +340,11 @@ public class RoutingTests
         await using var server = await TestServer.StartAsync(new ServerOptions());
         await using var host = await EnterAsync(server, 1, 100);
         await using var joiner = await EnterAsync(server, 2, 100);
-        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(1, 3, 100), 1, 1));
-        await host.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 1, 1));
-        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(2, 3, 100), 2, 2));
+        await HeroAsync(host, 1);
+        await HeroAsync(joiner, 2);
+        // Loading the sector gets the joiner the host's hero.
+        await joiner.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [100], []), 2, 2));
+        await joiner.ReceiveUntilAsync(MessageType.SectorChange);
         foreach (var creature in new[] { 0x60, 0x61, 0x62 })
         {
             await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(creature, 50, 100), 2, 2));
@@ -359,6 +371,28 @@ public class RoutingTests
             .Where(m => m.Type is 0x12F or 0x166 or 0x167)
             .Select(m => $"{m.Type:X3} {Convert.ToHexString(m.Body[..Math.Min(m.Body.Length, 8)])}");
         Assert.Equal(["12F 0100000061000000", "167 62000000", "166 02000000"], told);
+    }
+
+    [Fact]
+    public async Task OnlyTheOwnerUpdatesAnItemAndASecondCreateIsDropped()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 100);
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x40, 1757, 100), 1, 1));
+        await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+
+        // The joiner is told it has no such item and gets the server's copy; the host hears nothing.
+        await joiner.SendAsync(GameMessage.Create(WorldCache.UpdatePos, CreatePos(0x40, 1757, 100, x: 7777), 2, 2));
+        var answer = await joiner.ReceiveUntilAsync(WorldCache.CreatePos);
+        Assert.Contains(answer, m => m.Type == WorldCache.DestroyExit);
+        Assert.Equal(1000, BinaryPrimitives.ReadInt32LittleEndian(answer[^1].Body[8..]));
+        // Nor does a create of an object that exists change it.
+        await joiner.SendAsync(GameMessage.Create(WorldCache.CreatePos, CreatePos(0x40, 1757, 100, x: 7777), 2, 2));
+        Assert.DoesNotContain(await host.ReceiveForAsync(Quiet), m => WorldCache.IsCreate(m.Type) || WorldCache.IsUpdate(m.Type));
+
+        await host.SendAsync(GameMessage.Create(WorldCache.UpdatePos, CreatePos(0x40, 1757, 100, x: 8888), 1, 1));
+        Assert.Equal(8888, BinaryPrimitives.ReadInt32LittleEndian((await joiner.ReceiveUntilAsync(WorldCache.UpdatePos))[^1].Body[8..]));
     }
 
     [Fact]

@@ -28,8 +28,32 @@ public sealed class WorldCache
     // The object's data starts with its own header: u32 0xFEEDF00D, u32 ref, u32 type, u32 flags, u16 sector,
     // i32 x, i32 y, u8 layer. It carries the position also when the message doesn't.
     private const uint DataMagic = 0xFEEDF00D;
+    private const uint Object3DMagic = 0xF00DFACE;
+    private const uint ItemMagic = 0xBAADC0DE;
     private const uint CreatureMagic = 0xC0DEF00D;
+    private const uint HeroMagic = 0xDEADBEEF;
     private const int DataHeaderSize = 27;
+
+    // Offsets in the data: the header's flags, trigger table entry and owner; the cObject3D part, its facing and its +0xB0; the
+    // class's own part, a creature's equipment, its changing fields (+0x1F0..; what 0x11A carries) with its flags
+    // (+0x200), remaining time (+0x245) and master (+0x251), its movement (+0x2ED) and a hero's sheet.
+    private const int DataFlags = 12;
+    private const int DataTrigger = 31;
+    private const int DataOwner = 36;
+    private const int Data3D = 41;
+    private const int Data3DFacing = 65;
+    private const int Data3DState = 105;
+    private const int DataClass = 121;
+    private const int DataEquipment = 125;
+    private const int DataCreatureFields = 201;
+    private const int DataCreatureFlags = 217;
+    private const int DataTime = 221;
+    private const int DataMaster = 233;
+    private const int DataMovement = 272;
+    private const int DataSheet = 445;
+    private const int CreatureFieldsSize = 71;
+    private const int MovementSize = 0xAD;
+    private const int ItemRecordSize = 130;
 
     // Object flags (object +0x14): 0x2 ethereal (not in the world, e.g. carried), 0x10 destroyed, 0x10000000
     // belongs to its sector (spawned there).
@@ -37,6 +61,15 @@ public sealed class WorldCache
     public const uint Destroyed = 0x10;
     public const uint Open = 0x4000;
     public const uint SectorBound = 0x10000000;
+
+    // 0x400000: set on reading an object in the world. The others the server never takes from a client's data
+    // (0x4001230, 0x417D4E) or never sends (0x10000, 0x417AD9).
+    private const uint Placed = 0x400000;
+    private const uint PrivateFlags = 0x4011230;
+
+    // 0x400: in an equipment slot (its creature at +0x2C); 0x1000: put there by 0x11E.
+    private const uint InSlot = 0x400;
+    private const uint Worn = 0x1000;
 
     private readonly Dictionary<int, Entry> _objects = [];
 
@@ -49,7 +82,7 @@ public sealed class WorldCache
 
     /// <summary>Records an object message. Returns the type to relay: an update for an unknown object becomes a
     /// create, as the original does ("Changed the OBJECT_UPDATE/POS to CREATE/_POS").</summary>
-    public ushort Record(int owner, ushort type, ReadOnlySpan<byte> body)
+    public ushort Record(int sender, ushort type, ReadOnlySpan<byte> body)
     {
         if (body.Length < 8)
         {
@@ -67,48 +100,221 @@ public sealed class WorldCache
         }
         if (IsCreate(type))
         {
-            // A create makes the creator the only player that knows the object (0x4CE750). What the server learned
-            // from other messages, where the object is kept and what it wears (unless the data says), stays.
-            var previous = _objects.GetValueOrDefault(reference);
-            _objects[reference] = new Entry(owner, type, body.ToArray())
-            {
-                Known = Bit(owner),
-                Holder = previous?.Holder ?? 0,
-                Equipment = EquipmentIn(type, body) ?? previous?.Equipment,
-                Master = previous?.Master ?? 0,
-                TriggerIndex = previous?.TriggerIndex ?? 0,
-                Mercenaries = previous?.Mercenaries,
-            };
+            // A create makes the creator the only player that knows the object (0x4CE750).
+            var created = new Entry(type, body.ToArray()) { Known = Bit(sender) };
+            _objects[reference] = created;
+            Read(created, type, sender);
         }
         else if (_objects.TryGetValue(reference, out var entry))
         {
-            entry.Owner = owner;
             entry.UpdateType = type;
             entry.UpdateBody = body.ToArray();
             entry.TypeOverride = null;
-            entry.Equipment = EquipmentIn(type, body) ?? entry.Equipment;
+            Read(entry, type, sender);
         }
         return type;
     }
 
     /// <summary>
-    /// A creature's equipment slots in a full create or update (all but 0x16D; 0x436828): data +125, after the
-    /// creature's own header 0xC0DEF00D at +121; null for other objects and messages.
+    /// What the original keeps of an object's data (0x417A90 and the readers of the classes): the owner a create
+    /// names, the sender if it names none; the trigger table entry; the inventory that holds an item; a creature's
+    /// equipment and master. A client can't mark an object as destroyed, and a _POS create puts it in the world.
     /// </summary>
-    private static int[]? EquipmentIn(ushort type, ReadOnlySpan<byte> body)
+    private static void Read(Entry e, ushort type, int sender)
     {
-        var at = HasPosition(type) ? PositionHeaderSize : 8;
-        if (type == CreateOther || body.Length < at + 125 + 4 * EquipmentSlots || DataType(type, body) is not { } dataType ||
-            !ObjectTypes.IsCreature(dataType) || BinaryPrimitives.ReadUInt32LittleEndian(body[(at + 121)..]) != CreatureMagic)
+        var d = DataHeader(e);
+        if (IsCreate(type))
+        {
+            e.Owner = !d.IsEmpty && d[DataOwner] is >= 1 and <= 16 and var owner ? owner : sender;
+        }
+        if (d.IsEmpty || type == CreateOther)
+        {
+            return;
+        }
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(d[DataFlags..]) & ~(type == CreatePos ? Destroyed | Ethereal : Destroyed);
+        if (Has3DPart(d) && (flags & Ethereal) == 0)
+        {
+            flags |= Placed;
+        }
+        BinaryPrimitives.WriteUInt32LittleEndian(d[DataFlags..], flags);
+        e.JustRead = true;
+        e.TriggerIndex = BinaryPrimitives.ReadInt32LittleEndian(d[DataTrigger..]);
+        if (HolderAt(d) is { } at)
+        {
+            var holder = BinaryPrimitives.ReadUInt32LittleEndian(d[at..]);
+            e.Holder = holder <= 0x11 ? (int)holder : 0;
+        }
+        if (IsCreatureData(d))
+        {
+            e.Equipment = new int[EquipmentSlots];
+            for (var i = 0; i < EquipmentSlots; i++)
+            {
+                e.Equipment[i] = BinaryPrimitives.ReadInt32LittleEndian(d[(DataEquipment + 4 * i)..]);
+            }
+            e.Master = BinaryPrimitives.ReadInt32LittleEndian(d[DataMaster..]);
+        }
+    }
+
+    /// <summary>The cObject3D part all objects but effects and arrows have (0x418E30).</summary>
+    private static bool Has3DPart(ReadOnlySpan<byte> d) =>
+        d.Length >= DataClass && BinaryPrimitives.ReadUInt32LittleEndian(d[Data3D..]) == Object3DMagic;
+
+    /// <summary>
+    /// A creature's own part (from 0xC0DEF00D at +121, up to its movement block), read from a full create or update
+    /// (0x436828).
+    /// </summary>
+    private static bool IsCreatureData(ReadOnlySpan<byte> d) =>
+        d.Length >= DataMovement + MovementSize && ObjectTypes.IsCreature(BinaryPrimitives.ReadUInt32LittleEndian(d[8..])) &&
+        BinaryPrimitives.ReadUInt32LittleEndian(d[DataClass..]) == CreatureMagic;
+
+    /// <summary>
+    /// Where an item's data has the inventory that holds it (item +0x1E0): after its n + 1 records of 130 bytes
+    /// (0x41E170). Null for other objects.
+    /// </summary>
+    private static int? HolderAt(ReadOnlySpan<byte> d)
+    {
+        if (d.Length < DataClass + 6 || BinaryPrimitives.ReadUInt32LittleEndian(d[DataClass..]) != ItemMagic)
         {
             return null;
         }
-        var slots = new int[EquipmentSlots];
-        for (var i = 0; i < EquipmentSlots; i++)
+        var at = DataClass + 6 + ItemRecordSize * (BinaryPrimitives.ReadUInt16LittleEndian(d[(DataClass + 4)..]) + 1);
+        return d.Length >= at + 8 && BinaryPrimitives.ReadUInt32LittleEndian(d[(at + 4)..]) == ItemMagic ? at : null;
+    }
+
+    /// <summary>
+    /// 0x11A {u32 ref, u32 type, 0xC0DEF00D, 71 bytes}: a creature's changing fields (+0x1F0..+0x2CC), in the layout
+    /// they have in its full data; 0x11B, the same with a hero's sheet (0x4CEA6A). 0x11C {u32 ref, u32 time, u32 flags}: its
+    /// remaining time (+0x245) and the object's flags (0x4C571C).
+    /// </summary>
+    public void Change(ushort type, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 12 || !_objects.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(body), out var e) ||
+            DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d))
         {
-            slots[i] = BinaryPrimitives.ReadInt32LittleEndian(body[(at + 125 + 4 * i)..]);
+            return;
         }
-        return slots;
+        switch (type)
+        {
+            case 0x11A when body.Length >= 12 + CreatureFieldsSize:
+                body.Slice(12, CreatureFieldsSize).CopyTo(d[DataCreatureFields..]);
+                e.Master = BinaryPrimitives.ReadInt32LittleEndian(d[DataMaster..]);
+                break;
+            case 0x11B when HeroSheetSize(d[DataSheet..]) is { } old && HeroSheetSize(body[12..]) is { } size && size == body.Length - 12:
+                var data = new byte[d.Length - old + size];
+                d[..DataSheet].CopyTo(data);
+                body[12..].CopyTo(data.AsSpan(DataSheet));
+                d[(DataSheet + old)..].CopyTo(data.AsSpan(DataSheet + size));
+                e.ReplaceData(data);
+                break;
+            case 0x11C:
+                body.Slice(4, 4).CopyTo(d[DataTime..]);
+                body.Slice(8, 4).CopyTo(d[DataFlags..]);
+                break;
+        }
+    }
+
+    /// <summary>The length of a hero's sheet (from 0xDEADBEEF) in its data or a 0x11B: it has two lists.</summary>
+    private static int? HeroSheetSize(ReadOnlySpan<byte> sheet)
+    {
+        const int Arts = 4 + 0x18 + 26;
+        if (sheet.Length < Arts + 2 || BinaryPrimitives.ReadUInt32LittleEndian(sheet) != HeroMagic)
+        {
+            return null;
+        }
+        var skills = Arts + 2 + 22 * BinaryPrimitives.ReadUInt16LittleEndian(sheet[Arts..]);
+        if (sheet.Length < skills + 2)
+        {
+            return null;
+        }
+        var size = skills + 2 + 38 * BinaryPrimitives.ReadUInt16LittleEndian(sheet[skills..]) + 17;
+        return sheet.Length >= size ? size : null;
+    }
+
+    /// <summary>
+    /// 0x161 (a path), 0x163 (the whole movement block): how a creature moves (+0x1F8, +0x200, +0x2ED), after
+    /// {u32 ref, u32, i32 x, i32 y, u32 layer, u32 sector, u32}.
+    /// </summary>
+    public void SetMovement(ushort type, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 36 || !_objects.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(body), out var e) ||
+            DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d))
+        {
+            return;
+        }
+        var movement = d.Slice(DataMovement, MovementSize);
+        if (type == 0x163 && body.Length >= 36 + MovementSize)
+        {
+            body.Slice(36, MovementSize).CopyTo(movement);
+        }
+        else if (type == 0x161 && body.Length >= 44 && BinaryPrimitives.ReadInt32LittleEndian(body[40..]) is >= 0 and <= 16 and var points &&
+            body.Length >= 44 + 8 * points)
+        {
+            body.Slice(36, 8).CopyTo(movement[0x80..]);
+            body.Slice(44, 8 * points).CopyTo(movement);
+        }
+        else
+        {
+            return;
+        }
+        body.Slice(28, 4).CopyTo(d[(DataCreatureFields + 8)..]);
+        body.Slice(32, 4).CopyTo(d[DataCreatureFlags..]);
+    }
+
+    /// <summary>
+    /// The object's data as the original writes it for a player: the client's, but for the flags the server keeps
+    /// to itself, the one it sets on reading (+0xB0 4), what it knows better (owner, equipment, master, trigger) and
+    /// an item's inventory, which it never tells.
+    /// </summary>
+    private static byte[] Serialize(Entry e)
+    {
+        var data = e.Data.ToArray();
+        var d = data.AsSpan();
+        if (e.Header is null || DataHeader(e).IsEmpty)
+        {
+            return data;
+        }
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(d[DataFlags..]) & ~PrivateFlags | (e.Equipped ? Worn : 0);
+        if (Has3DPart(d))
+        {
+            d[Data3DState] = (byte)(e.JustRead ? d[Data3DState] | 4 : d[Data3DState] & ~4);
+        }
+        BinaryPrimitives.WriteUInt32LittleEndian(d[8..], e.TypeOverride ?? BinaryPrimitives.ReadUInt32LittleEndian(d[8..]));
+        BinaryPrimitives.WriteUInt32LittleEndian(d[DataFlags..], flags);
+        BinaryPrimitives.WriteInt32LittleEndian(d[DataTrigger..], e.TriggerIndex);
+        d[DataOwner] = (byte)e.Owner;
+        if (HolderAt(d) is { } holder)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(d[holder..], 0);
+        }
+        if (IsCreatureData(d))
+        {
+            for (var i = 0; i < EquipmentSlots; i++)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(d[(DataEquipment + 4 * i)..], e.Equipment?[i] ?? 0);
+            }
+            BinaryPrimitives.WriteInt32LittleEndian(d[DataMaster..], e.Master);
+            // Creature +0x1F4, +0x200 and +0x2B7: bits the reader keeps from the server's own copy.
+            BinaryPrimitives.WriteUInt32LittleEndian(d[(DataCreatureFields + 4)..],
+                BinaryPrimitives.ReadUInt32LittleEndian(d[(DataCreatureFields + 4)..]) & ~0x44000000u);
+            BinaryPrimitives.WriteUInt32LittleEndian(d[DataCreatureFlags..],
+                BinaryPrimitives.ReadUInt32LittleEndian(d[DataCreatureFlags..]) & ~0xE2009Cu);
+            BinaryPrimitives.WriteUInt16LittleEndian(d[(DataCreatureFields + 49)..],
+                (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(d[(DataCreatureFields + 49)..]) & 0xD408));
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// The hero riding the creature (+0x570, before the last six bytes of its data), 0 for none; and whether its
+    /// owner may lose it to a player nearer to it (+0x200 bit 0 clear).
+    /// </summary>
+    public (int Rider, bool Bound) RiderOf(int creature)
+    {
+        if (!_objects.TryGetValue(creature, out var e) || DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d) || d.Length < DataSheet + 10)
+        {
+            return (0, false);
+        }
+        return (BinaryPrimitives.ReadInt32LittleEndian(d[^10..]), (d[DataCreatureFlags] & 1) != 0);
     }
 
     public void Remove(int reference) => _objects.Remove(reference);
@@ -235,13 +441,31 @@ public sealed class WorldCache
     public int[] EquipmentOf(int creature) =>
         _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots ? [.. slots] : new int[EquipmentSlots];
 
-    /// <summary>The creature puts the item into an equipment slot (0x43AEB0).</summary>
+    /// <summary>
+    /// The creature puts the item into an equipment slot (0x43AEB0), in the place of what was there. The item is
+    /// carried from then on and faces along x.
+    /// </summary>
     public void Equip(int creature, int slot, int item)
     {
-        if (slot is >= 0 and < EquipmentSlots && _objects.TryGetValue(creature, out var e))
+        if (slot is < 0 or >= EquipmentSlots || !_objects.TryGetValue(creature, out var e))
         {
-            e.Equipment ??= new int[EquipmentSlots];
-            e.Equipment[slot] = item;
+            return;
+        }
+        Unequip(creature, slot, 0);
+        e.Equipment ??= new int[EquipmentSlots];
+        e.Equipment[slot] = item;
+        if (!_objects.TryGetValue(item, out var worn) || DataHeader(worn) is not { IsEmpty: false } d)
+        {
+            return;
+        }
+        ChangeFlags(item, Ethereal | InSlot, 1 | 0x100000);
+        Move(item, 0, 0, 0, 0);
+        worn.Equipped = true;
+        worn.JustRead = false;
+        if (Has3DPart(d))
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], 1);
+            d.Slice(Data3DFacing + 4, 8).Clear();
         }
     }
 
@@ -251,6 +475,11 @@ public sealed class WorldCache
         if (slot is >= 0 and < EquipmentSlots && _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots &&
             (item == 0 || slots[slot] == item))
         {
+            if (_objects.TryGetValue(slots[slot], out var worn))
+            {
+                ChangeFlags(slots[slot], 0, InSlot);
+                worn.Equipped = false;
+            }
             slots[slot] = 0;
         }
     }
@@ -393,10 +622,10 @@ public sealed class WorldCache
         {
             return null;
         }
-        var data = e.Data;
+        var data = Serialize(e);
         var body = new byte[PositionHeaderSize + data.Length];
         BinaryPrimitives.WriteInt32LittleEndian(body, reference);
-        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), h.Type);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), e.TypeOverride ?? h.Type);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(8), h.X);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(12), h.Y);
         BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(16), h.Layer);
@@ -419,34 +648,32 @@ public sealed class WorldCache
         {
             return (CreatePos, PositionBody(reference)!);
         }
-        var data = e.Data;
-        var body = new byte[8 + data.Length];
-        BinaryPrimitives.WriteInt32LittleEndian(body, reference);
-        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), h.Type);
-        data.CopyTo(body.AsSpan(8));
-        return (Create, body);
+        return (Create, PlainBody(reference)!);
     }
 
-    /// <summary>The messages that recreate every object: its create, then its latest update.</summary>
-    public IEnumerable<(int Reference, int Owner, ushort Type, byte[] Body)> Snapshot()
+    /// <summary>The object as a message body without a position, {ref, type, data}; null without a header.</summary>
+    public byte[]? PlainBody(int reference)
     {
-        foreach (var (reference, e) in _objects)
+        if (!_objects.TryGetValue(reference, out var e) || e.Header is not { } h)
         {
-            yield return (reference, e.Owner, e.CreateType, e.CreateBody);
-            if (e.UpdateBody is not null)
-            {
-                yield return (reference, e.Owner, e.UpdateType, e.UpdateBody);
-            }
+            return null;
         }
+        var data = Serialize(e);
+        var body = new byte[8 + data.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), e.TypeOverride ?? h.Type);
+        data.CopyTo(body.AsSpan(8));
+        return body;
     }
 
     private static ushort Bit(int slot) => slot is >= 1 and <= 16 ? (ushort)(1 << (slot - 1)) : (ushort)0;
 
     private readonly record struct ObjectHeader(uint Type, uint Flags, uint Sector, int X, int Y, uint Layer);
 
-    private sealed class Entry(int owner, ushort createType, byte[] createBody)
+    private sealed class Entry(ushort createType, byte[] createBody)
     {
-        public int Owner { get; set; } = owner;
+        /// <summary>Object +0x39: the player that simulates the object.</summary>
+        public int Owner { get; set; }
         public ushort CreateType { get; } = createType;
         public byte[] CreateBody { get; } = createBody;
         public ushort UpdateType { get; set; }
@@ -456,6 +683,12 @@ public sealed class WorldCache
         public ushort Known { get; set; }
 
         public uint? TypeOverride { get; set; }
+
+        /// <summary>An 0x11E put the item into an equipment slot.</summary>
+        public bool Equipped { get; set; }
+
+        /// <summary>The server read the object's data and didn't touch its state since (+0xB0 bit 4).</summary>
+        public bool JustRead { get; set; }
 
         public int Holder { get; set; }
 
@@ -473,6 +706,16 @@ public sealed class WorldCache
         public byte[] LatestMessage => LatestBody;
 
         public Span<byte> Data => LatestBody.AsSpan(HasPosition(LatestType) ? PositionHeaderSize : 8);
+
+        public void ReplaceData(ReadOnlySpan<byte> data)
+        {
+            var header = HasPosition(LatestType) ? PositionHeaderSize : 8;
+            var body = new byte[header + data.Length];
+            LatestBody.AsSpan(0, header).CopyTo(body);
+            data.CopyTo(body.AsSpan(header));
+            UpdateType = LatestType;
+            UpdateBody = body;
+        }
 
         public ObjectHeader? Header
         {

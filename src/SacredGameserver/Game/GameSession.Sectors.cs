@@ -26,7 +26,7 @@ public sealed partial class GameSession
     /// objects of each sector it entered, echoes the message with the current and previous sector zeroed, the left
     /// list cleared and, per entered sector, whether it was empty and whether its scripts have to run (the client
     /// stays in the loading screen until it has this echo), then sorts out who simulates the sectors. A player in
-    /// the world also gets the calendar.
+    /// the world also gets the calendar, and every player the objects it lacks.
     /// </summary>
     private void OnSectorChange(Player player, GameMessage message)
     {
@@ -72,6 +72,8 @@ public sealed partial class GameSession
         {
             SendCalendar(player);
         }
+        // Whatever came into a loaded sector since, for the players that lack it.
+        UpdateAllObjects();
     }
 
     /// <summary>
@@ -109,7 +111,9 @@ public sealed partial class GameSession
 
     /// <summary>
     /// The objects in a sector for a player that just loaded it (0x4CD4E0). Not the player's own hero, nor the hero
-    /// of a player whose hero is not in the world, nor objects whose owner has gone.
+    /// of a player whose hero is not in the world, nor objects whose owner has gone. Another player's creature comes
+    /// after its equipment, and goes to the player if its owner's hero is over 3000 from it and the player's under
+    /// 1500, unless its owner rides it.
     /// </summary>
     private void SendSector(Player player, int sector)
     {
@@ -126,6 +130,19 @@ public sealed partial class GameSession
             if (reference <= 16 && !owner.HeroInWorld)
             {
                 continue;
+            }
+            if (owner != player && ObjectTypes.IsCreature(_world.TypeOf(reference) ?? 0))
+            {
+                foreach (var item in _world.EquipmentOf(reference).Where(r => r != 0 && r != reference && _world.Contains(r)))
+                {
+                    _world.Move(item, 0, 0, 0, 0);
+                    SendItem(player, item);
+                }
+                var (rider, bound) = _world.RiderOf(reference);
+                if (rider != owner.Slot && !bound && Distance(reference, owner.Slot) > 3000 && Distance(reference, player.Slot) < 1500)
+                {
+                    SetOwner(reference, player, 0);
+                }
             }
             SendObject(player, reference);
         }
