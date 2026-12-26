@@ -126,6 +126,14 @@ public class RoutingTests
         Assert.All(new[] { moved, mount }, m => Assert.Equal((0, 5000), (m.Origin, BinaryPrimitives.ReadInt32LittleEndian(m.Body[8..]))));
         // The rider is out of the world, carried.
         Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(moved.Body[(24 + 12)..]) & 2);
+
+        // Loading the sector gets others both, the rider itself not its own mount: its client would make up another.
+        static IEnumerable<int> Refs(List<GameMessage> messages) => messages
+            .Where(m => m.Type is WorldCache.UpdatePos or WorldCache.Update).Select(m => BinaryPrimitives.ReadInt32LittleEndian(m.Body));
+        await far.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 300, [100], []), 2, 2));
+        Assert.Equal([1, 0x20], Refs(await far.ReceiveUntilAsync(MessageType.SectorChange)));
+        await host.SendAsync(GameMessage.Create(MessageType.SectorChange, SectorChange(100, 0, [100], []), 1, 1));
+        Assert.Equal([2], Refs(await host.ReceiveUntilAsync(MessageType.SectorChange)));
     }
 
     [Fact]

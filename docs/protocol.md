@@ -331,8 +331,10 @@ it loaded, whether its scripts ran, the player that simulates it (+0x24) and sta
 | +0x3A | u32 refs the client has left; under 500 the server sends 1000 more |
 
 For each entered sector the server sends the player its objects (`0x4CD4E0`, by ascending ref): `0x16F` for
-those the player doesn't have, `0x169` for the others, with origin 0. It skips the player's own hero, heroes of
-players not in the world, ethereal and destroyed objects and objects whose owner is gone. A creature's equipped
+those the player doesn't have, `0x169` for the others, with origin 0. It skips the player's own hero, what is in its
+slot 18 (`0x4CD61D`: a client that gets the horse it rides makes up another one and rides that, unseen by the others),
+heroes of players not in the world, ethereal and destroyed objects, objects whose owner is gone, and, for a player with
+data flow 1, creatures with 0x20 at +0x200. A creature's equipped
 items are sent along, and a creature far from its owner's hero (over 3000) and near the player's (under 1500)
 is handed to the player (`0x4D6950`) unless its owner rides it. Then it echoes `0x148` with the current and
 previous sector and the left list zeroed and the flags filled in. The loading client waits for this echo.

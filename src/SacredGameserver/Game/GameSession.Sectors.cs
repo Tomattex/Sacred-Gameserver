@@ -9,6 +9,11 @@ public sealed partial class GameSession
     // 0x148, exactly 62 bytes (0x4CF0D0): u16 current sector, u16 previous sector, u16 entered[9], u16 left[9],
     // u8 firstVisit[9] and u8 initialize[9] (filled in by the server), u32 refs the client has left.
     private const int SectorChangeSize = 0x3E;
+
+    /// <summary>The data flow (0x021) of a slow connection, which gets no creatures with this flag (+0x200).</summary>
+    private const byte SlowDataFlow = 1;
+    private const uint Dispensable = 0x20;
+
     private const int SectorsEntered = 0x04;
     private const int SectorsLeft = 0x16;
     private const int SectorsFirstVisit = 0x28;
@@ -110,8 +115,9 @@ public sealed partial class GameSession
     }
 
     /// <summary>
-    /// The objects in a sector for a player that just loaded it (0x4CD4E0). Not the player's own hero, nor the hero
-    /// of a player whose hero is not in the world, nor objects whose owner has gone. Another player's creature comes
+    /// The objects in a sector for a player that just loaded it (0x4CD4E0). Not the player's own hero nor its mount (its
+    /// client would take the rider off and make up another horse), nor the hero of a player whose hero is not in the
+    /// world, nor objects whose owner has gone, nor, on a slow connection, creatures marked as dispensable. Another player's creature comes
     /// after its equipment, and goes to the player if its owner's hero is over 3000 from it and the player's under
     /// 1500, unless its owner rides it.
     /// </summary>
@@ -119,7 +125,8 @@ public sealed partial class GameSession
     {
         foreach (var reference in _world.InSector(sector))
         {
-            if (reference == player.Slot)
+            if (reference == player.Slot || reference == _world.PairedWith(player.Slot) ||
+                player.DataFlow == SlowDataFlow && (_world.CreatureFlags(reference) & Dispensable) != 0)
             {
                 continue;
             }
