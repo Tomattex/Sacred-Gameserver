@@ -48,7 +48,8 @@ leaving) are compared message by message against the original `gameserver.exe` (
 replayed with `SACREDGS_REPLAY`); the rest of the tests use a scripted client. Two real clients (2.28) have played
 in it together: chat, party, walking and portals, a trade, dropping and picking up, leaving and coming back, the
 same creatures and items on both sides, killing monsters of their own and of each other, a player killer duel to the
-death and the respawn. In a campaign: the story and its quests for both, progress made by either, saving, loading
+death and the respawn, riding: mounting, through a portal, joining while the other rides, fighting on horseback, getting
+off. In a campaign: the story and its quests for both, progress made by either, saving, loading
 and coming back. In Closed Net, on a local copy of the Kryotek lobby: characters loaded and stored back with their
 experience, gold, items and horse, also after a cut connection, a death and stopping the server.
 Three at once: one joining late, a party, a trade while the third asks for one, hunting apart and meeting again,
