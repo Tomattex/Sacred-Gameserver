@@ -91,6 +91,17 @@ public static class ObjectTypes
     /// <summary>The horses, creatures of kind 4 (0x4021C0; read from a running original).</summary>
     public static bool IsHorse(uint type) => type is 201 or 261 or >= 550 and <= 558;
 
+    /// <summary>What a hero of the type has on in a slot when it wears nothing else there (0x402050), 0 for nothing.</summary>
+    public static uint Underwear(uint hero, int slot) => (hero, slot) switch
+    {
+        (1, 0) => 4007,
+        (2, 2) => 4054,
+        (3, 0) => 3219,
+        (6, 0) => 4028,
+        (8, 0) => 3018,
+        _ => 0,
+    };
+
     /// <summary>A horse's six base attributes, bytes +0xC..+0x11 of its Creature.pak record (0x409B40).</summary>
     public static byte[]? HorseAttributes(uint type) => type switch
     {

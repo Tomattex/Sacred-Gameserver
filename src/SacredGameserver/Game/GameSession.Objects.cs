@@ -267,13 +267,29 @@ public sealed partial class GameSession
         _world.Move(item, 0, 0, 0, 0);
     }
 
-    /// <summary>0x15E / 0x160 {u32 rider, u32 mount}: a hero's mount goes to the players that lack it first (0x4C6A20).</summary>
+    /// <summary>
+    /// 0x160 / 0x15E {u32 rider, u32 mount}: a creature mounts or gets off (0x4C6A20). A hero's mount goes to the players
+    /// that lack it first.
+    /// </summary>
     private void OnMount(Player player, GameMessage message)
     {
         var body = message.Body;
-        if (body.Length >= 8 && BinaryPrimitives.ReadInt32LittleEndian(body) is >= 1 and <= 16)
+        if (body.Length >= 8)
         {
-            UpdateObject(BinaryPrimitives.ReadInt32LittleEndian(body[4..]));
+            var rider = BinaryPrimitives.ReadInt32LittleEndian(body);
+            var mount = BinaryPrimitives.ReadInt32LittleEndian(body[4..]);
+            if (message.Type == 0x160)
+            {
+                _world.Mount(rider, mount);
+            }
+            else
+            {
+                _world.Dismount(rider, mount);
+            }
+            if (rider is >= 1 and <= 16)
+            {
+                UpdateObject(mount);
+            }
         }
         PassOn(player, message);
     }
@@ -454,14 +470,23 @@ public sealed partial class GameSession
     /// 0x17F {u32 creature, u32 flags, {u32 creature, u32 distance}[]}: the creatures a creature of the sender's
     /// sees (0x4CE530); nothing happens unless the first is a creature. One of the list whose owner's hero is gone, or
     /// is over 3000 from it and under 1500 from the sender's (over 1600 and under 800), goes to the sender. Not passed
-    /// on; the original also copies the flags' bit 0x8000 to the first creature and announces it with 0x119, which
-    /// needs creature state this server doesn't keep.
+    /// on, but when the first one's flag 0x8000 changes the others in the world get 0x119 {u32 creature, u32 flags}.
     /// </summary>
     private void OnEnemiesSpotted(Player player, ReadOnlySpan<byte> body)
     {
         if (body.Length < 8 || !IsLiveCreature(BinaryPrimitives.ReadInt32LittleEndian(body)))
         {
             return;
+        }
+        var spotter = BinaryPrimitives.ReadInt32LittleEndian(body);
+        var before = _world.CreatureFlags(spotter);
+        _world.SetState(0x17F, body);
+        if (_world.CreatureFlags(spotter) is var flags && flags != before)
+        {
+            Span<byte> state = stackalloc byte[8];
+            BinaryPrimitives.WriteInt32LittleEndian(state, spotter);
+            BinaryPrimitives.WriteUInt32LittleEndian(state[4..], flags);
+            SendTo(Route.InWorld, 0, player, toSender: false, 0x119, state, 0);
         }
         var count = Math.Min((body.Length - 8) / 8, MaxSpotted);
         for (var i = 0; i < count; i++)

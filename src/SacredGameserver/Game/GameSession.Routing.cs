@@ -274,35 +274,43 @@ public sealed partial class GameSession
     }
 
     /// <summary>
-    /// The sector Broadcast takes for an object (0x4D3F2F): a hero's is its player's, a carried (ethereal) object's
-    /// its owner's hero's, any other object's its own; 0 for none.
+    /// The sector Broadcast takes for an object (0x4D3EDC): its own, a rider's mount's, for anything else that is
+    /// carried (ethereal) or nowhere its owner's hero's; 0 for none.
     /// </summary>
     private int SectorOf(int reference)
     {
-        if (reference is >= 1 and <= 16)
+        if (!_world.Contains(reference))
         {
-            return HeroSector(reference);
+            return reference is >= 1 and <= 16 ? HeroSector(reference) : 0;
         }
         var (flags, sector) = _world.FlagsAndSector(reference);
-        if ((flags & WorldCache.Ethereal) != 0 && _world.OwnerOf(reference) is >= 1 and <= 16 and var owner)
+        if ((flags & WorldCache.Ethereal) != 0)
         {
-            return HeroSector(owner);
+            sector = _world.PairedWith(reference) is var mount and not 0 ? _world.FlagsAndSector(mount).Sector : 0;
         }
-        return SectorMap.IsValid(sector) ? sector : 0;
-    }
-
-    /// <summary>
-    /// The sector of a player's hero (0x495F60): the one its last 0x148 is centred on, which follows the hero on a
-    /// mount too, else where the hero object last moved to.
-    /// </summary>
-    private int HeroSector(int slot)
-    {
-        if (_slots[slot] is { Sector: var sector } && SectorMap.IsValid(sector))
+        if (SectorMap.IsValid(sector))
         {
             return sector;
         }
-        var (_, moved) = _world.FlagsAndSector(slot);
-        return SectorMap.IsValid(moved) ? moved : 0;
+        return _world.OwnerOf(reference) is >= 1 and <= 16 and var owner ? HeroSector(owner) : 0;
+    }
+
+    /// <summary>
+    /// The sector of a player's hero (0x495DC0): where it last moved to, else where its mount is, else the one the
+    /// player's last 0x148 is centred on.
+    /// </summary>
+    private int HeroSector(int slot)
+    {
+        var (_, sector) = _world.FlagsAndSector(slot);
+        if (!SectorMap.IsValid(sector) && _world.PairedWith(slot) is var mount and not 0)
+        {
+            sector = _world.FlagsAndSector(mount).Sector;
+        }
+        if (!SectorMap.IsValid(sector))
+        {
+            sector = _slots[slot]?.Sector ?? 0;
+        }
+        return SectorMap.IsValid(sector) ? sector : 0;
     }
 
     /// <summary>
@@ -320,25 +328,29 @@ public sealed partial class GameSession
     /// <summary>
     /// Once a second (0x4DC478, internal 0x104 at 0x4CBEB1), each hero that moved goes as 0x169 {u32 ref, u32 type,
     /// i32 x, i32 y, u32 layer, u32 sector, data} with origin 0 to the players in the world that don't have its
-    /// sector loaded (mode 4), who get no 0x161..0x163 of it. The original sends a hero's mount the same way; this
-    /// server doesn't know who rides what.
+    /// sector loaded (mode 4), who get no 0x161..0x163 of it, and then its mount.
     /// </summary>
     private void SendMovedHeroes()
     {
         foreach (var p in Players.Where(p => p.State == PlayerState.InGame && p.HeroMoved).ToList())
         {
             p.HeroMoved = false;
+            var mount = _world.PairedWith(p.Slot);
             if (_world.PositionBody(p.Slot) is { } body)
             {
-                SendTo(Route.SectorNotLoaded, p.Slot, p, toSender: false, WorldCache.UpdatePos, body, 0);
+                SendTo(Route.SectorNotLoaded, mount != 0 ? mount : p.Slot, p, toSender: false, WorldCache.UpdatePos, body, 0);
+            }
+            if (IsLiveObject(mount) && _world.PositionBody(mount) is { } carrier)
+            {
+                SendTo(Route.SectorNotLoaded, mount, p, toSender: false, WorldCache.UpdatePos, carrier, 0);
             }
         }
     }
 
     /// <summary>
     /// Movements carry the object's new position {i32 x, i32 y, u32 layer, u32 sector}: 0x161 and 0x163 after a
-    /// dword of flags, 0x162, 0x146, 0x165, 0x179 and an attack, 0x17C (0x4D33F0), right after the ref (0x4969D0,
-    /// 0x4964A5). Only a creature's copy moves; any other object stays where it was created, but for an item that
+    /// dword of flags, 0x162, 0x146, 0x165, 0x179 and an attack, 0x17B or 0x17C (0x4D33F0), right after the ref
+    /// (0x4969D0, 0x4964A5). Only a creature's copy moves; any other object stays where it was created, but for an item that
     /// lands, 0x146 (checked against the original).
     /// </summary>
     private void TrackPosition(ushort type, ReadOnlySpan<byte> body)
@@ -346,7 +358,7 @@ public sealed partial class GameSession
         var offset = type switch
         {
             0x161 or 0x163 => 8,
-            0x162 or 0x146 or 0x165 or 0x179 or 0x17C => 4,
+            0x162 or 0x146 or 0x165 or 0x179 or 0x17B or 0x17C => 4,
             _ => 0,
         };
         if (offset == 0 || body.Length < offset + 16)
@@ -368,10 +380,28 @@ public sealed partial class GameSession
             }
             return;
         }
-        if (type is 0x161 or 0x162 or 0x163 && reference is >= 1 and <= 16 && _slots[reference] is { } hero)
+        if (type is 0x146 or 0x165 or 0x179)
         {
-            // The hero's player moved (player +0x79); the players far from it hear of it within a second.
-            hero.HeroMoved = true;
+            if (body.Length >= 24)
+            {
+                _world.Land(
+                    reference,
+                    BinaryPrimitives.ReadInt32LittleEndian(body[4..]),
+                    BinaryPrimitives.ReadInt32LittleEndian(body[8..]),
+                    BinaryPrimitives.ReadUInt32LittleEndian(body[12..]),
+                    BinaryPrimitives.ReadUInt16LittleEndian(body[16..]),
+                    BinaryPrimitives.ReadSingleLittleEndian(body[20..]),
+                    inMotion: type != 0x146);
+                _world.SetState(type, body);
+            }
+            return;
+        }
+        // The player of the hero that moved, or that rides the horse that did (0x495F80; player +0x79); the players far
+        // from it hear of it within a second.
+        var hero = ObjectTypes.IsHorse(_world.TypeOf(reference) ?? 0) ? _world.PairedWith(reference) : reference;
+        if (type is 0x161 or 0x162 or 0x163 && hero is >= 1 and <= 16 && _slots[hero] is { } rider)
+        {
+            rider.HeroMoved = true;
         }
         _world.SetMovement(type, body);
         _world.Move(
@@ -380,5 +410,9 @@ public sealed partial class GameSession
             BinaryPrimitives.ReadInt32LittleEndian(body[(offset + 4)..]),
             BinaryPrimitives.ReadUInt32LittleEndian(body[(offset + 8)..]),
             BinaryPrimitives.ReadInt32LittleEndian(body[(offset + 12)..]));
+        if (type is 0x161 or 0x162 or 0x163 or 0x17B or 0x17C)
+        {
+            _world.MovePair(type, reference);
+        }
     }
 }

@@ -207,6 +207,9 @@ public sealed partial class GameSession
             case 0x15E or 0x160:
                 OnMount(player, message);
                 return;
+            case 0x113 or 0x119 or 0x120 or 0x121 or 0x173 or 0x175 or 0x176 or 0x178:
+                _world.SetState(message.Type, body);
+                break;
             case 0x140 or 0x147:
                 OnDrop(player, message);
                 return;
@@ -295,6 +298,11 @@ public sealed partial class GameSession
             player.LastActivity = Ticks;
             player.IdleWarned = false;
             PassOn(player, message);
+            if (message.Type == 0x183)
+            {
+                // The others get it first (0x4C6996): it may move the creature.
+                _world.SetState(message.Type, body);
+            }
             return;
         }
         Log.Debug($"{player}: unhandled {MessageType.Name(message.Type)} dropped");

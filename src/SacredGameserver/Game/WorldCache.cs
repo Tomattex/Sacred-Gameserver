@@ -43,13 +43,17 @@ public sealed class WorldCache
     private const int DataOwner = 36;
     private const int Data3D = 41;
     private const int Data3DFacing = 65;
+    private const int Data3DValue = 101;
     private const int Data3DState = 105;
     private const int DataClass = 121;
     private const int DataEquipment = 125;
     private const int DataCreatureFields = 201;
     private const int DataCreatureFlags = 217;
     private const int DataQuest = 221;
+    private const int DataStruck = 229;
     private const int DataMaster = 233;
+    private const int DataStriker = 241;
+    private const int DataHome = 252;
     private const int DataMovement = 272;
     private const int DataSheet = 445;
 
@@ -57,6 +61,8 @@ public sealed class WorldCache
     private const int DataMaxHealth = DataSheet + 8;
     private const int DataHealth = DataSheet + 12;
     private const int DataExperience = DataSheet + 28;
+    private const int MercenarySize = 9;
+    private const int AfterMercenaries = 11;
     private const int CreatureFieldsSize = 71;
     private const int MovementSize = 0xAD;
     private const int ItemRecordSize = 130;
@@ -83,9 +89,20 @@ public sealed class WorldCache
     /// <summary>Set on an object in the world that lands (0x146).</summary>
     private const uint Landed = 0x200;
 
-    // Creature +0x200: a hero that just entered the world; the only flag a movement changes.
+    // Creature +0x200: a hero that just entered the world; the only flag a movement changes; one 0x17F and 0x119 change.
     private const uint Protected = 0x80000;
     private const uint MovementFlag = 0x800;
+    private const uint Alert = 0x8000;
+
+    // Those the server keeps for itself (0x4368E5): set by 0x120 and cleared by 0x121; carries a rider; set by 0x178.
+    private const uint OwnCreatureFlags = 0xE2009C;
+    private const uint Busy = 0x10;
+    private const uint CarriesRider = 0x8;
+    private const uint IsCarried = 0x4;
+    private const uint Struck = 0x20000;
+
+    /// <summary>Object flag of a creature with something in slot 18.</summary>
+    private const uint Paired = 0x80;
 
     // In the movement: the points of the path, two dwords each, and how many there are (+0x371).
     private const int PathCount = 0x84;
@@ -137,9 +154,10 @@ public sealed class WorldCache
     /// <summary>
     /// What the original keeps of an object's data (0x417A90 and the readers of the classes): the owner a create
     /// names, the sender if it names none; the trigger table entry; the inventory that holds an item; a creature's
-    /// equipment and master. A client can't mark an object as destroyed, and a _POS create puts it in the world.
+    /// equipment, whose items it marks as worn, and master. A client can't mark an object as destroyed, and a _POS
+    /// create puts it in the world.
     /// </summary>
-    private static void Read(Entry e, ushort type, int sender)
+    private void Read(Entry e, ushort type, int sender)
     {
         var d = DataHeader(e);
         if (IsCreate(type))
@@ -165,14 +183,63 @@ public sealed class WorldCache
         }
         if (IsCreatureData(d))
         {
+            // What it wore before no longer is, unless the new data has it too (0x43AD60).
+            foreach (var item in e.Equipment ?? [])
+            {
+                if (_objects.TryGetValue(item, out var worn))
+                {
+                    worn.Equipped = false;
+                }
+            }
             e.Equipment = new int[EquipmentSlots];
             for (var i = 0; i < EquipmentSlots; i++)
             {
                 e.Equipment[i] = BinaryPrimitives.ReadInt32LittleEndian(d[(DataEquipment + 4 * i)..]);
             }
             e.Master = BinaryPrimitives.ReadInt32LittleEndian(d[DataMaster..]);
+            if (MercenariesAt(d) is { } list)
+            {
+                e.Mercenaries = [];
+                for (var m = list + 2; m < d.Length - AfterMercenaries; m += MercenarySize)
+                {
+                    e.Mercenaries.Add(new Mercenary(
+                        BinaryPrimitives.ReadInt32LittleEndian(d[m..]), BinaryPrimitives.ReadUInt32LittleEndian(d[(m + 4)..]), d[m + 8]));
+                }
+            }
+            // 0x43AD00: a rider's mount isn't worn, a horse's own slot 18 is.
+            var horse = ObjectTypes.IsHorse(BinaryPrimitives.ReadUInt32LittleEndian(d[8..]));
+            for (var i = 0; i < EquipmentSlots; i++)
+            {
+                if (i != MountSlot || horse)
+                {
+                    PutOn(e.Equipment[i]);
+                }
+            }
         }
     }
+
+    /// <summary>What a creature has in an equipment slot is worn, whoever put it there (0x43A980).</summary>
+    private void PutOn(int item)
+    {
+        if (item != 0 && _objects.TryGetValue(item, out var worn))
+        {
+            ChangeFlags(item, InSlot, 0x800000);
+            worn.Equipped = true;
+            worn.Landed = false;
+            worn.JustRead = false;
+        }
+    }
+
+    /// <summary>
+    /// Where a hero's data has its mercenaries (+0x39C): u16 n, n times {u32 creature, u32, u8 active}, after the sheet and
+    /// before the last 11 bytes. Null for other creatures.
+    /// </summary>
+    private static int? MercenariesAt(ReadOnlySpan<byte> d) =>
+        BinaryPrimitives.ReadInt32LittleEndian(d[4..]) <= 16 && d.Length > DataSheet && HeroSheetSize(d[DataSheet..]) is { } size &&
+        d.Length >= DataSheet + size + 2 + AfterMercenaries &&
+        d.Length == DataSheet + size + 2 + MercenarySize * BinaryPrimitives.ReadUInt16LittleEndian(d[(DataSheet + size)..]) + AfterMercenaries
+            ? DataSheet + size
+            : null;
 
     /// <summary>The cObject3D part all objects but effects and arrows have (0x418E30).</summary>
     private static bool Has3DPart(ReadOnlySpan<byte> d) =>
@@ -251,7 +318,9 @@ public sealed class WorldCache
 
     /// <summary>
     /// 0x161 (a path), 0x163 (the whole movement block): how a creature moves (+0x1F8, +0x200 bit 0x800, +0x2ED), after
-    /// {u32 ref, u32, i32 x, i32 y, u32 layer, u32 sector, u32} (0x436E1E, 0x436F86). An attack, 0x17C, ends its path.
+    /// {u32 ref, u32, i32 x, i32 y, u32 layer, u32 sector, u32} (0x436E1E, 0x436F86). An attack, 0x17B or 0x17C {u32
+    /// ref, i32 x, i32 y, u32 layer, u32 sector, u32, f32, f32 degrees}, ends its path and turns it (0x432C2C), and so
+    /// does stopping, 0x162 {u32 ref, i32 x, i32 y, u32 layer, u32 sector, f32 degrees, u32} (0x4327BA).
     /// </summary>
     public void SetMovement(ushort type, ReadOnlySpan<byte> body)
     {
@@ -261,9 +330,14 @@ public sealed class WorldCache
             return;
         }
         var movement = d.Slice(DataMovement, MovementSize);
-        if (type == 0x17C)
+        if (type is 0x162 or 0x17B or 0x17C)
         {
-            movement.Slice(PathCount, 4).Clear();
+            movement.Slice(PathCount - 4, 8).Clear();
+            var degrees = type == 0x162 ? 20 : 28;
+            if (body.Length >= degrees + 4)
+            {
+                Turn(d, BinaryPrimitives.ReadSingleLittleEndian(body[degrees..]));
+            }
             return;
         }
         if (body.Length < 36)
@@ -273,17 +347,15 @@ public sealed class WorldCache
         if (type == 0x163 && body.Length >= 36 + MovementSize)
         {
             body.Slice(36, MovementSize).CopyTo(movement);
+            body.Slice(8, 8).CopyTo(movement);
         }
         else if (type == 0x161 && body.Length >= 44 && BinaryPrimitives.ReadInt32LittleEndian(body[40..]) is >= 0 and <= 16 and var points &&
             body.Length >= 44 + 8 * points)
         {
             body.Slice(36, 8).CopyTo(movement[0x80..]);
             body.Slice(44, 8 * points).CopyTo(movement);
-            if (points > 0)
-            {
-                // The path starts where the copy still is.
-                d.Slice(DataPosition, 8).CopyTo(movement);
-            }
+            // The path starts where the copy still is.
+            d.Slice(DataPosition, 8).CopyTo(movement);
         }
         else
         {
@@ -293,6 +365,202 @@ public sealed class WorldCache
         var flags = d[DataCreatureFlags..];
         BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) & ~MovementFlag |
             BinaryPrimitives.ReadUInt32LittleEndian(body[32..]) & MovementFlag);
+    }
+
+    /// <summary>
+    /// What some messages about a creature change: 0x119 {u32 ref, u32 flags} (0x4C567C) and 0x17F the flag 0x8000;
+    /// 0x120 / 0x121 {u32 ref, ...} one of the server's own (0x43319B, 0x4331C9); 0x178 {u32 ref, u32, u32} (0x4329A0); 0x183
+    /// {u32 ref, u32 size, data} (0x432E9D), whose data may have a new place; 0x113 {u32 ref, u32 other} (0x4568C0) ends a
+    /// mercenary's service, and turning, 0x165, what 0x120 began (0x437F60). For any object, 0x176 {u32 ref, u32 flags}
+    /// (0x4C547F) takes it out of the world or binds it to its sector, 0x173 and 0x175 {u32 ref, u32} set +0x94 and +0x96.
+    /// </summary>
+    public void SetState(ushort type, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 4 || !_objects.TryGetValue(BinaryPrimitives.ReadInt32LittleEndian(body), out var e) ||
+            DataHeader(e) is not { IsEmpty: false } d)
+        {
+            return;
+        }
+        var reference = BinaryPrimitives.ReadInt32LittleEndian(body);
+        if (type == 0x176 && body.Length >= 8)
+        {
+            var set = BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) & (Ethereal | SectorBound);
+            ChangeFlags(reference, set, (set & Ethereal) != 0 ? 1u : 0);
+        }
+        if (type is 0x173 or 0x175 && body.Length >= 8 && Has3DPart(d))
+        {
+            body.Slice(4, 2).CopyTo(d[(type == 0x173 ? Data3DValue : Data3DValue + 2)..]);
+        }
+        if (!IsCreatureData(d))
+        {
+            return;
+        }
+        var flags = d[DataCreatureFlags..];
+        switch (type)
+        {
+            case 0x119 or 0x17F when body.Length >= 8:
+                BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) & ~Alert |
+                    BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) & Alert);
+                break;
+            case 0x113 when body.Length >= 8:
+                body.Slice(4, 4).CopyTo(d[DataStruck..]);
+                e.Master = -1;
+                d[DataCreatureFields + 4] &= 0xFB;
+                d.Slice(DataCreatureFields + 46, 2).Clear();
+                break;
+            case 0x120:
+                e.OwnFlags |= Busy;
+                break;
+            case 0x165 when IsAlive(d):
+                e.OwnFlags &= ~Busy;
+                break;
+            case 0x121:
+                e.OwnFlags &= ~Busy;
+                break;
+            case 0x178 when body.Length >= 12:
+                e.OwnFlags |= Struck;
+                body.Slice(4, 4).CopyTo(d[DataStruck..]);
+                body.Slice(8, 4).CopyTo(d[DataStriker..]);
+                BinaryPrimitives.WriteUInt32LittleEndian(flags, BinaryPrimitives.ReadUInt32LittleEndian(flags) | 0x40000);
+                d.Slice(DataMovement + PathCount - 4, 8).Clear();
+                if (IsAlive(d))
+                {
+                    e.OwnFlags &= ~Busy;
+                }
+                break;
+            case 0x183 when body.Length >= 8 + 0x24 && BinaryPrimitives.ReadUInt32LittleEndian(body[4..]) >= 0x24 &&
+                BinaryPrimitives.ReadInt32LittleEndian(body[(8 + 0x20)..]) == 1:
+                // 0x457460: a place is given as negative coordinates, without its sector.
+                int x = BinaryPrimitives.ReadInt32LittleEndian(body[16..]), y = BinaryPrimitives.ReadInt32LittleEndian(body[20..]);
+                if (x < 0 && y < 0 && x != int.MinValue && y != int.MinValue)
+                {
+                    ChangeFlags(reference, 0, Ethereal | 1);
+                    Move(reference, -x, -y, (uint)Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(body[28..])) & 0xFF, 0);
+                }
+                e.OwnFlags &= ~Busy;
+                break;
+        }
+    }
+
+    private static bool IsAlive(ReadOnlySpan<byte> d) =>
+        d.Length >= DataHealth + 4 && BinaryPrimitives.ReadInt32LittleEndian(d[DataHealth..]) >= 2;
+
+    /// <summary>A creature's flags (+0x200) as the server has them, 0 for anything else.</summary>
+    public uint CreatureFlags(int reference) =>
+        _objects.TryGetValue(reference, out var e) && DataHeader(e) is { IsEmpty: false } d && IsCreatureData(d) ? CreatureFlags(e, d) : 0;
+
+    private static uint CreatureFlags(Entry e, ReadOnlySpan<byte> d) =>
+        BinaryPrimitives.ReadUInt32LittleEndian(d[DataCreatureFlags..]) & ~OwnCreatureFlags | e.OwnFlags;
+
+    /// <summary>
+    /// 0x160 (0x432F42): the rider leaves the world, to be carried by the mount: each has the other in slot 18, and the
+    /// rider is where the mount is.
+    /// </summary>
+    public void Mount(int rider, int mount)
+    {
+        if (!_objects.TryGetValue(rider, out var e) || !_objects.TryGetValue(mount, out var carrier) ||
+            DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d) || DataHeader(carrier) is not { IsEmpty: false } c || !IsCreatureData(c))
+        {
+            return;
+        }
+        ChangeFlags(rider, Ethereal, 1);
+        MoveTo(rider, mount);
+        Pair(mount, rider);
+        Pair(rider, mount);
+        BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], 1);
+        BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 4)..], -1);
+        BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 8)..], 0);
+        carrier.OwnFlags |= CarriesRider;
+    }
+
+    /// <summary>0x15E (0x433000): the rider is back in the world, where the mount is.</summary>
+    public void Dismount(int rider, int mount)
+    {
+        if (!_objects.TryGetValue(rider, out var e) || !_objects.TryGetValue(mount, out var carrier) ||
+            DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d) || DataHeader(carrier) is not { IsEmpty: false } c || !IsCreatureData(c))
+        {
+            return;
+        }
+        carrier.OwnFlags &= ~(CarriesRider | Busy);
+        e.OwnFlags &= ~(IsCarried | Busy);
+        ChangeFlags(rider, 0, Ethereal);
+        MoveTo(rider, mount);
+        Unequip(rider, MountSlot, 0);
+        Unequip(mount, MountSlot, 0);
+    }
+
+    /// <summary>
+    /// Slot 18 (0x43AEDD, 0x43C0D0): a rider and its horse also keep each other at +0x570, which stays when the slot is
+    /// emptied; a horse left for another one belongs to its sector again.
+    /// </summary>
+    private void Pair(int creature, int other)
+    {
+        if (!_objects.TryGetValue(creature, out var e) || DataHeader(e) is not { IsEmpty: false } d || !IsCreatureData(d))
+        {
+            return;
+        }
+        (e.Equipment ??= new int[EquipmentSlots])[MountSlot] = other;
+        if (other == 0)
+        {
+            return;
+        }
+        ChangeFlags(creature, Paired, 0);
+        if (Horse(BinaryPrimitives.ReadInt32LittleEndian(d[^10..])) is { IsEmpty: false } left &&
+            BinaryPrimitives.ReadInt32LittleEndian(d[^10..]) is var before && before != other)
+        {
+            left[^10..^6].Clear();
+            ChangeFlags(before, SectorBound, 0);
+        }
+        var horse = Horse(other);
+        if (horse.IsEmpty || BinaryPrimitives.ReadInt32LittleEndian(d[^10..]) == other && BinaryPrimitives.ReadInt32LittleEndian(horse[^10..]) == creature)
+        {
+            return;
+        }
+        BinaryPrimitives.WriteInt32LittleEndian(d[^10..], other);
+        BinaryPrimitives.WriteInt32LittleEndian(horse[^10..], creature);
+        if (creature <= 16)
+        {
+            ChangeFlags(other, 0, SectorBound | 0x80000000);
+        }
+    }
+
+    private Span<byte> Horse(int reference) =>
+        reference != 0 && ObjectTypes.IsHorse(TypeOf(reference) ?? 0) && _objects.TryGetValue(reference, out var e) &&
+        DataHeader(e) is { IsEmpty: false } d && IsCreatureData(d) ? d : default;
+
+    private void MoveTo(int reference, int other)
+    {
+        if (_objects.TryGetValue(other, out var e) && e.Header is { } h)
+        {
+            Move(reference, h.X, h.Y, h.Layer, (int)h.Sector);
+        }
+    }
+
+    /// <summary>What a creature carries or is carried by, slot 18; 0 for nothing.</summary>
+    public int PairedWith(int creature) => _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots ? slots[MountSlot] : 0;
+
+    /// <summary>
+    /// The other of a rider and its mount moves along: the rider of a mount that walks a path, 0x161, or stops, 0x162
+    /// (0x4327F5); both ways with a whole movement, 0x163, or an attack, 0x17B or 0x17C, which also put the mount, or a
+    /// creature without one, back in the world (0x4386A0).
+    /// </summary>
+    public void MovePair(ushort type, int creature)
+    {
+        if (!_objects.TryGetValue(creature, out var e))
+        {
+            return;
+        }
+        var other = PairedWith(creature);
+        if (type is 0x161 or 0x162)
+        {
+            if ((e.OwnFlags & CarriesRider) != 0)
+            {
+                MoveTo(other, creature);
+            }
+            return;
+        }
+        MoveTo(other, creature);
+        ChangeFlags(other != 0 && (Flags(creature) & Ethereal) != 0 ? other : creature, 0, Ethereal | 1);
     }
 
     /// <summary>Clears a creature's flag 0x80000 (+0x200), the protection of a hero that just entered the world.</summary>
@@ -377,10 +645,22 @@ public sealed class WorldCache
             // Creature +0x1F4, +0x200 and +0x2B7: bits the reader keeps from the server's own copy.
             BinaryPrimitives.WriteUInt32LittleEndian(d[(DataCreatureFields + 4)..],
                 BinaryPrimitives.ReadUInt32LittleEndian(d[(DataCreatureFields + 4)..]) & ~0x44000000u);
-            BinaryPrimitives.WriteUInt32LittleEndian(d[DataCreatureFlags..],
-                BinaryPrimitives.ReadUInt32LittleEndian(d[DataCreatureFlags..]) & ~0xE2009Cu);
+            BinaryPrimitives.WriteUInt32LittleEndian(d[DataCreatureFlags..], CreatureFlags(e, d));
             BinaryPrimitives.WriteUInt16LittleEndian(d[(DataCreatureFields + 49)..],
                 (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(d[(DataCreatureFields + 49)..]) & 0xD408));
+            if (e.Mercenaries is { } mercenaries && MercenariesAt(d) is { } at)
+            {
+                var list = new byte[2 + MercenarySize * mercenaries.Count];
+                BinaryPrimitives.WriteUInt16LittleEndian(list, (ushort)mercenaries.Count);
+                for (var i = 0; i < mercenaries.Count; i++)
+                {
+                    var m = list.AsSpan(2 + MercenarySize * i);
+                    BinaryPrimitives.WriteInt32LittleEndian(m, mercenaries[i].Creature);
+                    BinaryPrimitives.WriteUInt32LittleEndian(m[4..], mercenaries[i].Value);
+                    m[8] = mercenaries[i].Active;
+                }
+                return [.. d[..at], .. list, .. d[^AfterMercenaries..]];
+            }
         }
         return data;
     }
@@ -532,34 +812,55 @@ public sealed class WorldCache
         {
             return;
         }
+        if (slot == MountSlot)
+        {
+            Pair(creature, item);
+            return;
+        }
         Unequip(creature, slot, 0);
         e.Equipment ??= new int[EquipmentSlots];
         e.Equipment[slot] = item;
-        if (!_objects.TryGetValue(item, out var worn) || DataHeader(worn) is not { IsEmpty: false } d)
+        if (!_objects.TryGetValue(item, out var worn))
         {
             return;
         }
-        ChangeFlags(item, Ethereal | InSlot, 1 | 0x100000);
+        ChangeFlags(item, Ethereal, 1 | InMotion);
         Move(item, 0, 0, 0, 0);
-        worn.Equipped = true;
-        worn.JustRead = false;
-        if (Has3DPart(d))
+        PutOn(item);
+        if (DataHeader(worn) is { IsEmpty: false } d && Has3DPart(d))
         {
             BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], 1);
             d.Slice(Data3DFacing + 4, 8).Clear();
+            if (DataHeader(e) is { IsEmpty: false } c && IsCreatureData(c) && (BinaryPrimitives.ReadUInt32LittleEndian(c[(DataCreatureFields + 4)..]) & 0x104) != 0)
+            {
+                // 0x43B0D1: a mercenary's.
+                d[Data3DState] |= 0x10;
+            }
         }
     }
 
-    /// <summary>The creature empties an equipment slot, if <paramref name="item"/> is 0 or what the slot holds (0x43B4D0).</summary>
+    /// <summary>
+    /// The creature empties an equipment slot, if <paramref name="item"/> is 0 or what the slot holds (0x43B4D0). What a
+    /// hero has on under everything else stays.
+    /// </summary>
     public void Unequip(int creature, int slot, int item)
     {
         if (slot is >= 0 and < EquipmentSlots && _objects.TryGetValue(creature, out var e) && e.Equipment is { } slots &&
             (item == 0 || slots[slot] == item))
         {
-            if (_objects.TryGetValue(slots[slot], out var worn))
+            if (slot == MountSlot)
             {
+                ChangeFlags(creature, 0, Paired);
+            }
+            else if (_objects.TryGetValue(slots[slot], out var worn))
+            {
+                if (TypeOf(slots[slot]) == ObjectTypes.Underwear(TypeOf(creature) ?? 0, slot))
+                {
+                    return;
+                }
                 ChangeFlags(slots[slot], 0, InSlot);
                 worn.Equipped = false;
+                worn.TriggerIndex = 0;
             }
             slots[slot] = 0;
         }
@@ -579,29 +880,38 @@ public sealed class WorldCache
     }
 
     /// <summary>
-    /// 0x146: an item has landed (0x4969D0, 0x46D760), turned by <paramref name="degrees"/>: the direction on the
-    /// screen, taken through the game's projection (0x418415, 0x478270). A carried one gets the position too.
+    /// 0x146: an item has landed (0x4969D0, 0x46D760), turned by <paramref name="degrees"/>. A carried one gets the
+    /// position too. 0x165 and 0x179 place and turn a creature in the same way.
     /// </summary>
-    public void Land(int item, int x, int y, uint layer, int sector, float degrees)
+    public void Land(int item, int x, int y, uint layer, int sector, float degrees, bool inMotion = false)
     {
         if (!_objects.TryGetValue(item, out var e))
         {
             return;
         }
         var carried = (Flags(item) & Ethereal) != 0;
-        ChangeFlags(item, 0, carried ? InMotion : InMotion | 1);
+        ChangeFlags(item, 0, (inMotion ? 0 : InMotion) | (carried ? 0 : 1u));
         e.Landed |= !carried;
         Move(item, x, y, layer, sector);
         var d = DataHeader(e);
         if (Has3DPart(d) && ObjectTypes.CanFly(TypeOf(item) ?? 0))
         {
-            const double along = 0.8944271802902222, across = 0.4472135901451111, scale = 1.25;
-            var angle = degrees * (double)0.0174532923847f;
-            double cos = (float)Math.Cos(angle), sin = (float)Math.Sin(angle);
-            BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], (float)((across * cos + along * sin) * scale));
-            BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 4)..], (float)((along * sin - across * cos) * scale));
-            BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 8)..], 0);
+            Turn(d, degrees);
         }
+    }
+
+    /// <summary>
+    /// Makes an object face a direction on the screen, taken through the game's projection (0x418415, 0x418900,
+    /// 0x478270).
+    /// </summary>
+    private static void Turn(Span<byte> d, float degrees)
+    {
+        const double along = 0.8944271802902222, across = 0.4472135901451111, scale = 1.25;
+        var angle = degrees * (double)0.0174532923847f;
+        double cos = (float)Math.Cos(angle), sin = (float)Math.Sin(angle);
+        BinaryPrimitives.WriteSingleLittleEndian(d[Data3DFacing..], (float)((across * cos + along * sin) * scale));
+        BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 4)..], (float)((along * sin - across * cos) * scale));
+        BinaryPrimitives.WriteSingleLittleEndian(d[(Data3DFacing + 8)..], 0);
     }
 
     /// <summary>An item flies off whatever wore it (0x4184C2, 0x4189B0): no longer worn, in motion.</summary>
@@ -631,9 +941,12 @@ public sealed class WorldCache
 
     /// <summary>A hero's mercenaries, in the order they were hired (hero +0x39C), and whether each is active.</summary>
     public List<(int Creature, bool Active)> MercenariesOf(int hero) =>
-        _objects.TryGetValue(hero, out var e) && e.Mercenaries is { } list ? [.. list] : [];
+        _objects.TryGetValue(hero, out var e) && e.Mercenaries is { } list ? [.. list.Select(m => (m.Creature, m.Active != 0))] : [];
 
-    /// <summary>A hero hires a creature (0x4376B0); a creature hiring one only changes the creature's side.</summary>
+    /// <summary>
+    /// A hero hires a creature (0x4376B0), whose fields +0x1F0 and +0x1F4 say so. The original also works out its sheet for
+    /// the hero's level, which its player then sends. A creature hiring one only changes the creature's side.
+    /// </summary>
     public void Hire(int master, int creature, bool active)
     {
         if (master is < 1 or > 16 || !_objects.TryGetValue(master, out var hero) || !_objects.TryGetValue(creature, out var hired))
@@ -641,34 +954,67 @@ public sealed class WorldCache
             return;
         }
         hired.Master = master;
-        hero.Mercenaries ??= [];
-        var index = hero.Mercenaries.FindIndex(m => m.Creature == creature);
-        if (index >= 0)
+        if (DataHeader(hired) is { IsEmpty: false } d && IsCreatureData(d))
         {
-            hero.Mercenaries[index] = (creature, active);
+            var fields = d[DataCreatureFields..];
+            BinaryPrimitives.WriteUInt32LittleEndian(fields[4..], BinaryPrimitives.ReadUInt32LittleEndian(fields[4..]) & 0xEFF62000 | 0x100);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(fields) == 6)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(fields, 3);
+            }
         }
-        else
+        hero.Mercenaries ??= [];
+        if (hero.Mercenaries.FindIndex(m => m.Creature == creature) < 0)
         {
-            hero.Mercenaries.Add((creature, active));
+            // One hired again stays as it was.
+            hero.Mercenaries.Add(new Mercenary(creature, 0, active ? (byte)1 : (byte)0));
         }
     }
 
-    /// <summary>The hero lets a mercenary go (0x437930).</summary>
+    /// <summary>
+    /// The hero lets a mercenary go (0x437930): the last one takes its place in the list, and where it is becomes its home
+    /// (+0x2B9) if that is over 600 away.
+    /// </summary>
     public void Dismiss(int master, int creature)
     {
-        if (_objects.TryGetValue(master, out var hero))
+        if (_objects.TryGetValue(master, out var hero) && hero.Mercenaries is { } list &&
+            list.FindIndex(m => m.Creature == creature) is >= 0 and var index)
         {
-            hero.Mercenaries?.RemoveAll(m => m.Creature == creature);
+            list[index] = list[^1];
+            list.RemoveAt(list.Count - 1);
         }
-        if (_objects.TryGetValue(creature, out var hired) && hired.Master == master)
+        if (!_objects.TryGetValue(creature, out var hired))
         {
-            hired.Master = 0;
+            return;
+        }
+        hired.Master = -1;
+        if (DataHeader(hired) is not { IsEmpty: false } d || !IsCreatureData(d))
+        {
+            return;
+        }
+        var state = d[(DataCreatureFields + 4)..];
+        BinaryPrimitives.WriteUInt32LittleEndian(state, BinaryPrimitives.ReadUInt32LittleEndian(state) & 0xDFFFFEFB);
+        if (IsAlive(d))
+        {
+            hired.OwnFlags &= ~Busy;
+        }
+        var home = d.Slice(DataHome, 13);
+        long dx = BinaryPrimitives.ReadInt32LittleEndian(d[DataPosition..]) - (long)BinaryPrimitives.ReadInt32LittleEndian(home[4..]),
+            dy = BinaryPrimitives.ReadInt32LittleEndian(d[(DataPosition + 4)..]) - (long)BinaryPrimitives.ReadInt32LittleEndian(home[8..]);
+        if (dx * dx + dy * dy > 600 * 600)
+        {
+            d.Slice(DataPosition - 2, 2).CopyTo(home);
+            d.Slice(DataPosition, 9).CopyTo(home[4..]);
         }
     }
 
-    /// <summary>The hero (1..16) that has the item in an equipment slot, 0 for none.</summary>
+    /// <summary>The hero (1..16) that wears the item, 0 for none (0x4C4DAB); a mount isn't worn.</summary>
     public int EquippedBy(int item)
     {
+        if (!_objects.TryGetValue(item, out var worn) || !worn.Equipped)
+        {
+            return 0;
+        }
         for (var hero = 1; hero <= 16; hero++)
         {
             if (_objects.TryGetValue(hero, out var e) && e.Equipment is { } slots && Array.IndexOf(slots, item) >= 0)
@@ -801,6 +1147,8 @@ public sealed class WorldCache
 
     private readonly record struct ObjectHeader(uint Type, uint Flags, uint Sector, int X, int Y, uint Layer);
 
+    private readonly record struct Mercenary(int Creature, uint Value, byte Active);
+
     private sealed class Entry(ushort createType, byte[] createBody)
     {
         /// <summary>Object +0x39: the player that simulates the object.</summary>
@@ -815,7 +1163,10 @@ public sealed class WorldCache
 
         public uint? TypeOverride { get; set; }
 
-        /// <summary>An 0x11E put the item into an equipment slot.</summary>
+        /// <summary>A creature's flags (+0x200) the server keeps for itself.</summary>
+        public uint OwnFlags { get; set; }
+
+        /// <summary>The item is in a creature's equipment slot (object +0x14 bit 0x1000).</summary>
         public bool Equipped { get; set; }
 
         public bool Landed { get; set; }
@@ -831,7 +1182,7 @@ public sealed class WorldCache
 
         public int TriggerIndex { get; set; }
 
-        public List<(int Creature, bool Active)>? Mercenaries { get; set; }
+        public List<Mercenary>? Mercenaries { get; set; }
 
         public ushort LatestType => UpdateBody is null ? CreateType : UpdateType;
         private byte[] LatestBody => UpdateBody ?? CreateBody;

@@ -96,6 +96,65 @@ public class RoutingTests
     }
 
     [Fact]
+    public async Task PlayersFarFromARiderGetTheMountToo()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var far = await EnterAsync(server, 2, 300);
+        await HeroAsync(far, 2);
+        static byte[] Creature(int reference, int type)
+        {
+            var body = new byte[24 + 533];
+            WorldCacheTests.CreatureData(reference, type).CopyTo(body, 24);
+            BinaryPrimitives.WriteInt32LittleEndian(body, reference);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(4), type);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(20), 100);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(24 + 16), 100);
+            return body;
+        }
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, Creature(1, 3), 1, 1));
+        await host.SendAsync(GameMessage.Create(MessageType.HeroInWorld, [], 1, 1));
+        await host.SendAsync(GameMessage.Create(WorldCache.CreatePos, Creature(0x20, 201), 1, 1));
+        await host.SendAsync(GameMessage.Create(0x160, [1, 0, 0, 0, 0x20, 0, 0, 0], 1, 1));
+        await far.ReceiveUntilAsync(0x160);
+
+        // The horse moves, and its rider with it.
+        await host.SendAsync(GameMessage.Create(0x162, [.. BitConverter.GetBytes(0x20), .. MoveUpdate(0x20, 100)[8..24], .. new byte[8]], 1, 1));
+        var moved = (await far.ReceiveUntilAsync(WorldCache.UpdatePos)).Last();
+        var mount = (await far.ReceiveUntilAsync(WorldCache.UpdatePos)).Last();
+        Assert.Equal([1, 0x20], new[] { moved, mount }.Select(m => BinaryPrimitives.ReadInt32LittleEndian(m.Body)));
+        Assert.All(new[] { moved, mount }, m => Assert.Equal((0, 5000), (m.Origin, BinaryPrimitives.ReadInt32LittleEndian(m.Body[8..]))));
+        // The rider is out of the world, carried.
+        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(moved.Body[(24 + 12)..]) & 2);
+    }
+
+    [Fact]
+    public async Task OthersHearWhenACreatureTurnsAlert()
+    {
+        await using var server = await TestServer.StartAsync(new ServerOptions());
+        await using var host = await EnterAsync(server, 1, 100);
+        await using var joiner = await EnterAsync(server, 2, 300);
+        var hero = new byte[8 + 533];
+        WorldCacheTests.CreatureData(1, 3).CopyTo(hero, 8);
+        hero[0] = 1;
+        hero[4] = 3;
+        await host.SendAsync(GameMessage.Create(WorldCache.Create, hero, 1, 1));
+        static byte[] Spotted(int flags) => [1, 0, 0, 0, .. BitConverter.GetBytes(flags)];
+
+        await host.SendAsync(GameMessage.Create(0x17F, Spotted(0x8040), 1, 1));
+        var state = (await joiner.ReceiveUntilAsync(0x119)).Last();
+        Assert.Equal(0, state.Origin);
+        Assert.Equal([1, 0, 0, 0, 0, 0x80, 0, 0], state.Body.ToArray());
+
+        // Only a change of that flag is told, and never to the sender.
+        await host.SendAsync(GameMessage.Create(0x17F, Spotted(0x8000), 1, 1));
+        Assert.DoesNotContain(await joiner.ReceiveForAsync(Quiet), m => m.Type is 0x119 or 0x17F);
+        Assert.DoesNotContain(await host.ReceiveForAsync(Quiet), m => m.Type == 0x119);
+        await host.SendAsync(GameMessage.Create(0x17F, Spotted(0), 1, 1));
+        Assert.Equal(new byte[4], (await joiner.ReceiveUntilAsync(0x119)).Last().Body[4..].ToArray());
+    }
+
+    [Fact]
     public async Task OnlyCreaturesMove()
     {
         await using var server = await TestServer.StartAsync(new ServerOptions());
@@ -433,12 +492,13 @@ public class RoutingTests
         Assert.Equal(0x60, BinaryPrimitives.ReadInt32LittleEndian(lost.Body[4..]));
         await joiner.ReceiveUntilAsync(0x12F);
 
-        // The joiner leaves: its active mercenary goes to the host's hero, the inactive one is destroyed.
+        // The joiner leaves: its active mercenary goes to the host's hero, the inactive one, which took the place of the one
+        // lost in its list, is destroyed.
         await joiner.SendAsync(GameMessage.Create(MessageType.PlayerLeft, new byte[4], 2, 2));
         var told = (await host.ReceiveUntilAsync(MessageType.PlayerLeft))
             .Where(m => m.Type is 0x12F or 0x166 or 0x167)
             .Select(m => $"{m.Type:X3} {Convert.ToHexString(m.Body[..Math.Min(m.Body.Length, 8)])}");
-        Assert.Equal(["12F 0100000061000000", "167 62000000", "166 02000000"], told);
+        Assert.Equal(["167 62000000", "12F 0100000061000000", "166 02000000"], told);
     }
 
     [Fact]

@@ -250,8 +250,10 @@ change since. Which inventory holds an item comes from `0x13F` / `0x13E {u32 ite
 (1..16 a hero's, 0x11 the second; put in, it is carried).
 
 Mercenaries: `0x12F {u32 master, u32 creature, u32 active}` (`0x4C5B1A`) has a hero hire a creature (the hero's
-list +0x39C, the creature's master +0x251); if another hero had it, that hero's player first gets `0x12E {u32 old
-master, u32 creature}` with origin 0. `0x12E {u32 master, u32 creature}` lets it go. Both are passed on even when
+list +0x39C, the creature's master +0x251, +0x1F4 = +0x1F4 & 0xEFF62000 | 0x100, +0x1F0 3 if it was 6); if another hero had it, that hero's player first gets `0x12E {u32 old
+master, u32 creature}` with origin 0. `0x12E {u32 master, u32 creature}` lets it go: the last of the list takes its
+place, its master is -1, and where it is becomes its home (+0x2B9) if that is over 600 away. The original also works out
+a hired creature's sheet for the hero's level (`0x4413D0`), not done here: its player sends it. Both are passed on even when
 either isn't a creature, which changes nothing. A hero destroyed or leaving hands its list on (ProcessMercList
 `0x4D3AA0`): to the first other member of its party, else the nearest other hero whose player has it in the world.
 An active mercenary goes to that hero, told with `0x12F {u32 hero, u32 creature, u32 1}`, origin 0, to the players
@@ -261,30 +263,55 @@ is skipped; this server hands every one on.
 
 The server's copy is a real object, serialized by its own code (cObject `0x417A90`, cObject3D `0x418E30`, items
 `0x41E170`, creatures `0x436534`). This server keeps the data of the last create or update and applies what the
-original's reader and later messages change; what a joining player gets is byte-identical but for what the original
-animates by itself (walking creatures, items in motion). Offsets in the data:
+original's reader and later messages change; what a joining player gets is byte-identical. The original simulates
+nothing: the update function of all its object classes is empty (slot 1 of the vtables, `0x4181F0`, `0x41A810`,
+`0x4338F0`), and with eight creatures on a path and an item in the air none of 847 objects changed in 37 s without
+messages (1016 in a campaign), but for the heroes' 0x80000 below. Offsets in the data:
 
 - +12 flags: 0x4001230 are the server's own (never taken from a client), 0x10000 is never sent; 0x400000 is set on
-  reading an object that isn't ethereal; a `0x16F` clears 0x2. `0x11E` sets 0x1400 on the item, `0x11D` clears them.
-- +31 trigger table entry; +36 the owner, taken from creates only (0: the sender).
-- cObject3D from +41 (`0xF00DFACE`): +65 facing, set to (1, 0, 0) by `0x11E`; +105 gets bit 4 on reading, loses it
-  with `0x11E`.
+  reading an object that isn't ethereal; a `0x16F` clears 0x2. An item in an equipment slot has 0x1400 and not
+  0x800200 (`0x43A980`), whether `0x11E` put it there or a create or update of its creature lists it (`0x43AD00`);
+  `0x11D` clears them. An update first takes 0x1000 off what the creature wore before (`0x43AD60`). 0x80: a creature
+  with something in slot 18.
+- +31 trigger table entry, 0 after `0x11D`; +36 the owner, taken from creates only (0: the sender).
+- cObject3D from +41 (`0xF00DFACE`): +65 facing, set to (1, 0, 0) by `0x11E`; +101 and +103, u16 set by `0x173` and
+  `0x175 {u32 ref, u32}`; +105 gets bit 4 on reading, loses it in an equipment slot, and gets 0x10 with a `0x11E` to a
+  creature with 0x104 at +205.
 - Items: +121 `0xBAADC0DE`, u16 n, n + 1 records of 130 bytes, u32 the inventory that holds the item (1..16 a
   hero's, 0x11 the second; larger ones count as 0; the server always sends 0), `0xBAADC0DE`.
 - Creatures: +121 `0xC0DEF00D`, +125 equipment, +201 71 bytes of fields (creature +0x1F0..+0x2CC), +272 0xAD bytes of
-  movement (+0x2ED), +445 the sheet (heroes: `0xDEADBEEF`), and in the last 10 bytes the rider (+0x570). The server
-  keeps its own bits 0x44000000 at +205, 0xE2009C at +217 and 0x2BF7 at +250.
+  movement (+0x2ED; +400 and +404, the length of the path), +445 the sheet (heroes: `0xDEADBEEF`), the mercenaries
+  (+0x39C: u16 n, n times {u32 creature, u32, u8 active}), and in the last 10 bytes the rider or the mount (+0x570). The
+  server keeps its own bits 0x44000000 at +205, 0xE2009C at +217 and 0x2BF7 at +250.
+- The server's own at +217: 0x10, set by `0x120 {u32 creature, ...}` (`0x43319B`), cleared by `0x121` (`0x4331C9`),
+  `0x165` and hiring; 0x8, a mount with a rider; 0x20000, set by `0x178 {u32 creature, u32, u32}` (`0x4329A0`), which also
+  writes the two at +229 and +241, sets 0x40000 and ends the path.
+- +217 bit 0x8000 follows the flags in `0x119 {u32 creature, u32 flags}` and `0x17F` (below).
+- `0x176 {u32 ref, u32 flags}` (`0x4C547F`): of the flags, 0x2 takes the object out of the world, and 0x10000000 binds it
+  to its sector. A player that loads the sector later doesn't get one taken out.
+- `0x113 {u32 creature, u32 other}` (`0x4568C0`): +229 the other, no master, +205 without 4. The original may also turn
+  the creature to the other, by chance.
+- `0x183 {u32 creature, u32 size, data[size], ...}` (`0x432E9D`): with 1 at +0x20 of the data and negative coordinates at
+  +8 and +0xC, the creature is put in the world at their absolute values, in sector 0; 0x10 at +217 goes.
 - A hero's bit 0x80000 at +217 (creature +0x200): the server sets it when the player enters the world (`0x4C9FC0`)
   and clears it in its copy once 10 s have passed (`0x4CBDC1`, internal `0x103`, run with each LAN announcement),
   telling nobody. Real clients send it set all the time and never clear it.
 - `0x11A {u32 ref, u32 type, u32 0xC0DEF00D, ...}` carries the 71 bytes, `0x11B` a hero's sheet, `0x11C {u32 ref, u32
   quest, u32 flags}` the quest it belongs to at +221 (creature +0x245) and the flags, `0x161` / `0x163` the movement,
   and of the flags at +217 only 0x800 (`0x436E1E`). A `0x161`'s path starts where the server's copy still is.
-- Fights change the server's copy too: `0x17C {u32 creature, i32 x, i32 y, u32 layer, u32 sector, ...}` (an attack)
-  moves it there and ends its path (+404), `0x128 {u32 creature, u32 health}` sets the health (+457) if it is below
+- `0x162 {u32 creature, i32 x, i32 y, u32 layer, u32 sector, f32 degrees, u32}`: it stops there, turned that way, its path
+  ended. `0x165` and `0x179 {..., f32 degrees}` place and turn it like a landed item (flag 0x200).
+- Fights change the server's copy too: `0x17B` / `0x17C {u32 creature, i32 x, i32 y, u32 layer, u32 sector, u32, f32, f32
+  degrees, ...}` (an attack) moves it there, turns it, ends its path (+404) and puts it back in the world, `0x128 {u32 creature, u32 health}` sets the health (+457) if it is below
   the maximum (+453), `0x127 {u32 creature, u32 experience}` adds to the experience (+473), `0x17D` sets +105 bit 2
-  and the health to 0. The damage, `0x17A`, changes nothing. An attack also turns the original's copy (+65), not done
-  here.
+  and the health to 0. The damage, `0x17A`, changes nothing.
+
+Riding: `0x160 {u32 rider, u32 mount}` (`0x432F42`) takes the rider out of the world (0x2) to where the mount is, facing
+(1, -1, 0); each has the other in slot 18 and at +0x570, and the mount 0x8 at +217. A horse left for another one belongs
+to its sector again (0x10000000), one a hero mounts doesn't. The rider then goes where the mount walks, stops or attacks
+(not where it is turned, `0x165`); the mount goes along with a `0x163` or an attack of the rider (`0x4386A0`). `0x15E`
+(`0x433000`) puts the rider back in the world where the mount is and empties both slots; +0x570 stays. A player that
+loads the mount's sector gets the rider with it, as a carried item.
 
 ### Sectors
 
@@ -384,9 +411,9 @@ Finally a player in the world gets the calendar `0x00B` (`0x4D4230`), and `Updat
     `0x17F {u32 creature, u32 flags, {u32 creature, u32 distance}[]}`: the creatures a creature of the sender's sees
     (`0x4CE530`, at most 55). Unless the first is a creature, nothing happens. Each listed creature not the
     sender's goes to it if its owner's hero is gone (the old owner isn't told), or is over 3000 from that hero and
-    seen under 1500, or over 1600 and seen under 800. Not passed on. The original also copies the flags' bit 0x8000
-    to the first creature (+0x200) and announces a change with `0x119 {u32 ref, u32 creature +0x200}`; not done
-    here.
+    seen under 1500, or over 1600 and seen under 800. Not passed on. The flags' bit 0x8000 goes to the
+    first creature (+0x200); a change is told to the other players in the world with `0x119 {u32 ref, u32 creature
+    +0x200}`, origin 0.
 - `0x00B`, 508 bytes: the world's calendar, `{u8 1, u8 0, u8 0, u8 1, u32 year, u16 month, u16 day, u16 hour,
   u16 minute, u16 second}`, at +0x1B4 the party info (below), the rest zero. Measured on the original: it starts at
   08:00 of 14.02.1370 and runs 24 times faster than real time, and stands still while the session is paused. Sent
@@ -631,7 +658,7 @@ recipients by mode: 1 everyone else, 2 players in the world, 3 / 4 players insid
 the origin's party (nobody unless it has two members or more), 6 players that know the object (object +0x3A bit
 mask), 7 players whose hero is in the object's sector, 8 sector and object both. Every mode but 1, 5 and 6 takes
 only players in the world. "Inside a sector" means having it loaded (`0x148`). The object's sector is its own
-(+0x18); a carried (ethereal) object's is its owner's hero's. Without a sector modes 3, 4, 7 and 8 become 6, and
+(+0x18), a rider's its mount's; any other carried (ethereal) object's is its owner's hero's. Without a sector modes 3, 4, 7 and 8 become 6, and
 mode 6 with an unknown object reaches nobody.
 
 Only creatures move: `0x161` / `0x163` `{u32 ref, u32 flags, i32 x, i32 y, u32 layer, u32 sector, ...}` and
@@ -657,8 +684,7 @@ The handlers the original ends with a relay keep the body and the origin field a
 | 2 | every other type the original handles |
 
 `0x111`, `0x112`, `0x11E`, `0x127`, `0x128`, `0x140`, `0x146`, `0x147`, `0x162`, `0x165`, `0x179`, `0x18C`, `0x18D`,
-`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: the mounts' `0x169`
-(this server doesn't know who rides what), and a
+`0x1A4`..`0x1A6` and `0x1A9` are dropped when their first dword is not an object. Not implemented here: a
 pingpong bat's or ball's owner when the new one has no player. In the pingpong minigame `0x1A4` / `0x1A5 {u32 bat,
 u32 slot, u32 ball}` (`0x4C95F6`) give the bat to that player unless it owns it or batted last (object +0x68), and
 with `0x1A4` the ball too.

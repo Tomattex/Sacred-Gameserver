@@ -18,6 +18,8 @@ Early. What works:
 - Objects: the server keeps a copy of every object and writes it as the original does; players get the objects of
   the sectors they have loaded, not what others carry in their inventories; only an object's owner updates it; a
   leaving player's hero, worn and stored items and objects nobody else is near are destroyed, the rest go to the host
+- Creatures' state: walking, stopping, turning, attacks, what they wear, riders and their mounts, mercenaries. Each type
+  of message about an object in five recordings of real clients leaves the same copy as in the original
 - Sectors: the sectors each player has loaded, their objects sent on entering, which player simulates each sector
 - Relayed messages go to the players the original sends them to: by the sectors they have loaded, the objects they
   have, the creatures' positions; the requests the original answers itself (chests, owner changes, lock, pause,
@@ -38,7 +40,6 @@ Early. What works:
 
 Not yet:
 
-- What the original simulates by itself: its copies of walking creatures and moving items advance between messages
 - Part of the world state: the quest manager's 0x1CD
 
 The joining sequence and a scripted two-player session (chat, refs, triggers, starting, entering the world,

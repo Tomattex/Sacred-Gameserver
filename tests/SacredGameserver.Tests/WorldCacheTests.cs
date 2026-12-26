@@ -86,12 +86,12 @@ public class WorldCacheTests
         Assert.Equal(0x400000u, BinaryPrimitives.ReadUInt32LittleEndian(world.PlainBody(301).AsSpan(8 + 12)));
     }
 
-    private static byte[] CreatureData(int reference)
+    internal static byte[] CreatureData(int reference, int type = 261)
     {
         var data = new byte[533];
         BinaryPrimitives.WriteUInt32LittleEndian(data, 0xFEEDF00D);
         BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4), reference);
-        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), 261);
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(8), type);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(41), 0xF00DFACE);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(121), 0xC0DEF00D);
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(445), 0xDEADBEEF);
@@ -146,11 +146,134 @@ public class WorldCacheTests
         BinaryPrimitives.WriteInt32LittleEndian(path.AsSpan(52), 3000);
         world.SetMovement(0x161, path);
         Assert.Equal([0x800, 1000, 2000, 3000, 2], [At(217), At(272), At(276), At(280), At(404)]);
-        world.SetMovement(0x17C, path.AsSpan(0, 32));
+        // {ref, x, y, layer, sector, action, speed, degrees}
+        var attack = new byte[32];
+        BinaryPrimitives.WriteInt32LittleEndian(attack, 400);
+        BinaryPrimitives.WriteSingleLittleEndian(attack.AsSpan(28), -173.9f);
+        world.SetMovement(0x17C, attack);
         Assert.Equal(0, At(404));
+        Assert.Equal(-0.6746588f, BitConverter.Int32BitsToSingle(At(65)), 1e-5);
+        Assert.Equal(0.4370448f, BitConverter.Int32BitsToSingle(At(69)), 1e-5);
 
         world.MarkDead(400);
         Assert.Equal([2, 0], [At(105) & 2, At(457)]);
+    }
+
+    private static byte[] Creature(int reference, int type = 261, params (int Offset, int Value)[] values)
+    {
+        var data = CreatureData(reference, type);
+        foreach (var (offset, value) in values)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(offset), value);
+        }
+        return [.. BitConverter.GetBytes(reference), .. BitConverter.GetBytes(type), .. data];
+    }
+
+    [Fact]
+    public void ItemsInACreaturesDataAreWorn()
+    {
+        const int slot4 = 125 + 16;
+        var world = new WorldCache();
+        (uint Flags, int State) Of(int item) =>
+            (BinaryPrimitives.ReadUInt32LittleEndian(world.PlainBody(item).AsSpan(8 + 12)), world.PlainBody(item)![8 + 105]);
+        world.Record(1, WorldCache.Create, Item(300, 1712, 2, owner: 1, holder: 0));
+        world.Record(1, WorldCache.Create, Item(301, 1712, 2, owner: 1, holder: 0));
+        Assert.Equal((2u, 4), Of(300));
+        world.Record(1, WorldCache.Create, Creature(1, 3, (slot4, 300)));
+        Assert.Equal((0x1402u, 0), Of(300));
+        Assert.Equal(1, world.EquippedBy(300));
+
+        // Another in its place: the first isn't worn any more.
+        world.Record(1, WorldCache.Update, Creature(1, 3, (slot4, 301)));
+        Assert.Equal((0x402u, 0x1402u), (Of(300).Flags, Of(301).Flags));
+        Assert.Equal((0, 1), (world.EquippedBy(300), world.EquippedBy(301)));
+
+        // Taken off it loses its trigger too.
+        world.SetTriggerIndex(301, 7);
+        world.Unequip(1, 4, 301);
+        Assert.Equal((2u, 0), (Of(301).Flags, world.TriggerIndexOf(301)));
+    }
+
+    [Fact]
+    public void ARiderGoesWithItsMount()
+    {
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, Creature(1, 3));
+        world.Record(1, WorldCache.Create, Creature(400, 201, (12, 0x10000000)));
+        world.Move(400, 500, 600, 0, 100);
+        int At(int reference, int offset) => BinaryPrimitives.ReadInt32LittleEndian(world.PlainBody(reference).AsSpan(8 + offset));
+
+        world.Mount(1, 400);
+        Assert.Equal((500, 600), world.Position(1));
+        Assert.Equal((400, 1), (world.PairedWith(1), world.PairedWith(400)));
+        Assert.Equal((0x82, 0x80, 8), (At(1, 12) & 0x100000FF, At(400, 12) & 0x100000FF, At(400, 217)));
+        Assert.Equal((1, false), world.RiderOf(400));
+        // A mount isn't worn: destroying it is no cheat.
+        Assert.Equal(0, world.EquippedBy(400));
+
+        world.Move(400, 700, 800, 0, 100);
+        world.MovePair(0x162, 400);
+        Assert.Equal((700, 800), world.Position(1));
+        // The rider's attack takes the mount along, its steps don't.
+        world.Move(1, 710, 800, 0, 100);
+        world.MovePair(0x161, 1);
+        Assert.Equal((700, 800), world.Position(400));
+        world.MovePair(0x17C, 1);
+        Assert.Equal((710, 800), world.Position(400));
+
+        world.Dismount(1, 400);
+        Assert.Equal((0, 0, 0), (At(1, 12) & 0xFF, At(400, 12) & 0xFF, At(400, 217)));
+        Assert.Equal((0, 0), (world.PairedWith(1), world.PairedWith(400)));
+        Assert.Equal((710, 800), world.Position(1));
+    }
+
+    [Fact]
+    public void MessagesChangeACreaturesState()
+    {
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, Creature(400, 261, (457, 100)));
+        static byte[] Words(params int[] words) => [.. words.SelectMany(BitConverter.GetBytes)];
+
+        world.SetState(0x120, Words(400, 1));
+        Assert.Equal(0x10u, world.CreatureFlags(400));
+        // The server's own flags outlive an update.
+        world.Record(1, WorldCache.Update, Creature(400, 261, (457, 100), (217, 0x40)));
+        Assert.Equal(0x50u, world.CreatureFlags(400));
+        world.SetState(0x121, Words(400));
+        world.SetState(0x119, Words(400, 0x8001));
+        Assert.Equal(0x8040u, world.CreatureFlags(400));
+
+        world.SetState(0x176, Words(400, 0x18000003));
+        Assert.Equal(0x10000002u, world.Flags(400)!.Value & 0x18000003);
+
+        // 0x183 {ref, size, data}: a place as negative coordinates puts it back in the world there.
+        var cast = new int[20];
+        (cast[0], cast[1], cast[4], cast[5], cast[10]) = (400, 0x40, -500, -700, 1);
+        world.SetState(0x183, Words(cast));
+        Assert.Equal((500, 700), world.Position(400));
+        Assert.Equal(0u, world.Flags(400)!.Value & WorldCache.Ethereal);
+    }
+
+    [Fact]
+    public void AHerosDataListsItsMercenaries()
+    {
+        // The sheet: no combat arts, no skills; 75 bytes. Then the list and the last 11 bytes.
+        var data = CreatureData(1, 3);
+        byte[] hero = [1, 0, 0, 0, 3, 0, 0, 0, .. data[..(445 + 75)], 1, 0, 50, 0, 0, 0, 0, 0, 0, 0, 1, .. new byte[11]];
+        var world = new WorldCache();
+        world.Record(1, WorldCache.Create, hero);
+        Assert.Equal([(50, true)], world.MercenariesOf(1));
+        world.Record(1, WorldCache.Create, Creature(400));
+        world.Record(1, WorldCache.Create, Creature(401));
+        world.Hire(1, 400, true);
+        world.Hire(1, 401, false);
+        world.Dismiss(1, 50);
+        Assert.Equal([(401, false), (400, true)], world.MercenariesOf(1));
+        Assert.Equal(1, world.MasterOf(400));
+
+        var written = world.PlainBody(1)!;
+        Assert.Equal(hero.Length + 9, written.Length);
+        Assert.Equal([2, 0, 0x91, 1, 0, 0, 0, 0, 0, 0, 0, 0x90, 1, 0, 0, 0, 0, 0, 0, 1], written[(8 + 445 + 75)..^11]);
     }
 
     [Fact]

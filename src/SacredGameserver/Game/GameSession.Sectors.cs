@@ -133,9 +133,13 @@ public sealed partial class GameSession
             }
             if (owner != player && ObjectTypes.IsCreature(_world.TypeOf(reference) ?? 0))
             {
+                var riding = ObjectTypes.IsHorse(_world.TypeOf(reference) ?? 0) ? _world.PairedWith(reference) : 0;
                 foreach (var item in _world.EquipmentOf(reference).Where(r => r != 0 && r != reference && _world.Contains(r)))
                 {
-                    _world.Move(item, 0, 0, 0, 0);
+                    if (item != riding)
+                    {
+                        _world.Move(item, 0, 0, 0, 0);
+                    }
                     SendItem(player, item);
                 }
                 var (rider, bound) = _world.RiderOf(reference);
